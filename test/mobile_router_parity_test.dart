@@ -19,6 +19,7 @@ void main() {
       'delivery_customers',
       // Safe & Treasury
       'safe_pending_transactions',
+      'safe_daily_report',
       'add_cashin',
       'direct_advances',
       'supplier_receipts',
@@ -49,6 +50,7 @@ void main() {
       // HR
       'hr_dashboard',
       'payroll_list',
+      'advances_report',
       'generate_payroll',
       'branch_attendance',
       'attendance',

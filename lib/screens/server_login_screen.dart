@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/constants/colors.dart';
 import '../core/constants/config.dart';
+import '../core/layout.dart';
 import '../core/network/api_client.dart';
 import '../core/storage/secure_storage.dart';
 import '../providers/auth_provider.dart';
-import 'home_dashboard_screen.dart';
+import '../widgets/os_brand.dart';
+import 'settings/privacy_screen.dart';
 
 class ServerLoginScreen extends StatefulWidget {
   const ServerLoginScreen({super.key});
@@ -16,401 +19,350 @@ class ServerLoginScreen extends StatefulWidget {
 }
 
 class _ServerLoginScreenState extends State<ServerLoginScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _serverUrlController = TextEditingController();
-  final _usernameController = TextEditingController();
-  final _passwordController = TextEditingController();
+  final _form = GlobalKey<FormState>();
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  final _passwordFocus = FocusNode();
   final _storage = AppStorage();
-
-  bool _obscurePassword = true;
-  bool _isTestingPing = false;
-  bool? _isServerReachable;
-  String? _pingMessage;
-  bool _showServerField = false;
+  String _server = AppConfig.defaultServerUrl;
+  bool _ready = false;
+  bool _hiddenPassword = true;
 
   @override
   void initState() {
     super.initState();
-    _loadSavedData();
+    _loadPreferences();
   }
 
-  Future<void> _loadSavedData() async {
-    final savedUrl = await _storage.getServerUrl();
-    final savedUser = await _storage.getLastUsername();
-
-    final effectiveUrl = savedUrl.isNotEmpty ? savedUrl : AppConfig.defaultServerUrl;
-    _serverUrlController.text = effectiveUrl;
-    _showServerField = effectiveUrl != AppConfig.defaultServerUrl;
-    _testServerConnection(effectiveUrl);
-
-    if (savedUser != null && savedUser.isNotEmpty) {
-      _usernameController.text = savedUser;
-    }
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _testServerConnection(String url) async {
-    if (url.trim().isEmpty) return;
-    setState(() {
-      _isTestingPing = true;
-      _isServerReachable = null;
-      _pingMessage = null;
-    });
-
-    final api = context.read<ApiClient>();
-    final reachable = await api.pingServer(url);
-
-    if (mounted) {
-      setState(() {
-        _isTestingPing = false;
-        _isServerReachable = reachable;
-        _pingMessage = reachable
-            ? 'السيرفر متصل وجاهز للعمل'
-            : 'تعذر الاتصال بالسيرفر. تحقق من الرابط أو الإنترنت';
-      });
+  Future<void> _loadPreferences() async {
+    try {
+      final savedServer = await _storage.getServerUrl();
+      final savedUser = await _storage.getLastUsername();
+      if (!mounted) return;
+      _server = savedServer;
+      if (_username.text.isEmpty) _username.text = savedUser ?? '';
+    } catch (_) {
+      _server = AppConfig.defaultServerUrl;
+    } finally {
+      if (mounted) setState(() => _ready = true);
     }
   }
 
-  Future<void> _handleLogin() async {
-    if (!_formKey.currentState!.validate()) return;
-    FocusScope.of(context).unfocus();
-
+  Future<void> _signIn() async {
     final auth = context.read<AuthProvider>();
+    if (!_ready || auth.isLoading || !_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
     final success = await auth.login(
-      serverUrl: _serverUrlController.text.trim(),
-      username: _usernameController.text.trim(),
-      password: _passwordController.text,
+      serverUrl: _server,
+      username: _username.text,
+      password: _password.text,
     );
+    if (success) TextInput.finishAutofillContext();
+  }
 
-    if (success && mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const HomeDashboardScreen()),
-      );
-    }
+  Future<void> _openServerSettings() async {
+    FocusScope.of(context).unfocus();
+    final server = await showDialog<String>(
+      context: context,
+      builder: (_) => _ServerSettingsDialog(
+        initialAddress: _server,
+        api: context.read<ApiClient>(),
+      ),
+    );
+    if (server == null || !mounted) return;
+    setState(() => _server = server);
+    await context.read<AuthProvider>().setServerUrl(server);
   }
 
   @override
   void dispose() {
-    _serverUrlController.dispose();
-    _usernameController.dispose();
-    _passwordController.dispose();
+    _username.dispose();
+    _password.dispose();
+    _passwordFocus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
-
+    final busy = auth.isLoading;
+    final theme = Theme.of(context);
     return Scaffold(
-      backgroundColor: AppColors.background,
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final tablet = usesTabletLayout(context, constraints.maxWidth);
+            final padding = tablet ? 32.0 : 16.0;
+            return SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.all(padding),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: (constraints.maxHeight - padding * 2)
+                      .clamp(0.0, double.infinity),
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: tablet ? 980 : 448),
+                    child: Flex(
+                      direction: tablet ? Axis.horizontal : Axis.vertical,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (tablet)
+                          const Expanded(child: OsBrandPanel(expanded: true))
+                        else
+                          const SizedBox(
+                              width: double.infinity, child: OsBrandPanel()),
+                        SizedBox(
+                            width: tablet ? 24 : 0, height: tablet ? 0 : 16),
+                        if (tablet)
+                          Expanded(
+                            child: _loginCard(theme, busy, auth.errorMessage),
+                          )
+                        else
+                          _loginCard(theme, busy, auth.errorMessage),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _loginCard(ThemeData theme, bool busy, String? error) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+        child: Form(
+          key: _form,
+          child: AutofillGroup(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
                   children: [
-                    Center(
-                      child: Container(
-                        width: 84,
-                        height: 84,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(color: AppColors.border),
-                          boxShadow: const [
-                            BoxShadow(color: Color(0x12000000), blurRadius: 16, offset: Offset(0, 6)),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(24),
-                          child: Image.asset('assets/images/logo_erp.png', fit: BoxFit.cover),
-                        ),
+                    Expanded(
+                      child: Text(
+                        'تسجيل الدخول',
+                        style: theme.textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w900),
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    const Text(
-                      'الرشيدي ERP',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 25,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.secondary,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'منظومة إدارة الفروع والمخازن والإنتاج',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontFamily: 'Cairo', fontSize: 13, color: AppColors.textSecondary),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Connection status badge
-                    Center(
-                      child: InkWell(
-                        onTap: () => _testServerConnection(_serverUrlController.text),
-                        borderRadius: BorderRadius.circular(100),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: _isServerReachable == true
-                                ? AppColors.successSoft
-                                : _isServerReachable == false
-                                    ? AppColors.dangerSoft
-                                    : Colors.white,
-                            borderRadius: BorderRadius.circular(100),
-                            border: Border.all(
-                              color: _isServerReachable == true
-                                  ? AppColors.success.withValues(alpha: 0.3)
-                                  : _isServerReachable == false
-                                      ? AppColors.error.withValues(alpha: 0.3)
-                                      : AppColors.border,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_isTestingPing)
-                                const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              else
-                                Icon(
-                                  _isServerReachable == true
-                                      ? Icons.cloud_done_rounded
-                                      : _isServerReachable == false
-                                          ? Icons.cloud_off_rounded
-                                          : Icons.dns_outlined,
-                                  size: 16,
-                                  color: _isServerReachable == true
-                                      ? AppColors.success
-                                      : _isServerReachable == false
-                                          ? AppColors.error
-                                          : AppColors.textSecondary,
-                                ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  _isTestingPing
-                                      ? 'جاري فحص الاتصال بالسيرفر...'
-                                      : (_pingMessage ?? 'اضغط لفحص الاتصال'),
-                                  style: TextStyle(
-                                    fontFamily: 'Cairo',
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: _isServerReachable == true
-                                        ? AppColors.success
-                                        : _isServerReachable == false
-                                            ? AppColors.error
-                                            : AppColors.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            ],
+                    PopupMenuButton<String>(
+                      tooltip: 'خيارات تسجيل الدخول',
+                      enabled: _ready && !busy,
+                      icon: const Icon(Icons.more_horiz_rounded),
+                      onSelected: (option) {
+                        if (option == 'server') {
+                          _openServerSettings();
+                        } else {
+                          Navigator.of(context).push(MaterialPageRoute<void>(
+                            builder: (_) => const PrivacyScreen(),
+                          ));
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'server',
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.dns_outlined),
+                            title: Text('إعدادات السيرفر'),
                           ),
                         ),
-                      ),
-                    ),
-
-                    const SizedBox(height: 18),
-
-                    Container(
-                      padding: const EdgeInsets.all(22),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: AppColors.border),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x0A000000), blurRadius: 18, offset: Offset(0, 6)),
-                        ],
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              const Expanded(
-                                child: Text(
-                                  'تسجيل الدخول',
-                                  style: TextStyle(
-                                    fontFamily: 'Cairo',
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.textPrimary,
-                                  ),
-                                ),
-                              ),
-                              TextButton.icon(
-                                onPressed: () => setState(() => _showServerField = !_showServerField),
-                                icon: Icon(
-                                  _showServerField ? Icons.expand_less_rounded : Icons.dns_rounded,
-                                  size: 17,
-                                  color: AppColors.primary,
-                                ),
-                                label: Text(
-                                  _showServerField ? 'إخفاء السيرفر' : 'تغيير السيرفر',
-                                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                            ],
+                        PopupMenuItem(
+                          value: 'privacy',
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.privacy_tip_outlined),
+                            title: Text('سياسة الخصوصية'),
                           ),
-                          const SizedBox(height: 12),
-
-                          if (_showServerField) ...[
-                            TextFormField(
-                              controller: _serverUrlController,
-                              keyboardType: TextInputType.url,
-                              textDirection: TextDirection.ltr,
-                              textAlign: TextAlign.start,
-                              decoration: InputDecoration(
-                                labelText: 'رابط السيرفر',
-                                hintText: AppConfig.defaultServerUrl,
-                                prefixIcon: const Icon(Icons.dns_rounded, color: AppColors.primary, size: 20),
-                                suffixIcon: IconButton(
-                                  icon: const Icon(Icons.refresh_rounded, size: 20),
-                                  onPressed: () => _testServerConnection(_serverUrlController.text),
-                                  tooltip: 'فحص الاتصال',
-                                ),
-                              ),
-                              validator: (val) {
-                                if (val == null || val.trim().isEmpty) {
-                                  return 'يرجى إدخال رابط السيرفر.';
-                                }
-                                return null;
-                              },
-                            ),
-                            if (_serverUrlController.text.trim() != AppConfig.defaultServerUrl)
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton.icon(
-                                  onPressed: () {
-                                    setState(() {
-                                      _serverUrlController.text = AppConfig.defaultServerUrl;
-                                    });
-                                    _testServerConnection(AppConfig.defaultServerUrl);
-                                  },
-                                  icon: const Icon(Icons.restore_rounded, size: 15),
-                                  label: const Text('استعادة السيرفر الرسمي', style: TextStyle(fontFamily: 'Cairo', fontSize: 12)),
-                                ),
-                              ),
-                            const SizedBox(height: 12),
-                          ],
-
-                          TextFormField(
-                            controller: _usernameController,
-                            textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
-                              labelText: 'اسم المستخدم',
-                              hintText: 'أدخل اسم المستخدم في النظام',
-                              prefixIcon: Icon(Icons.person_outline_rounded, color: AppColors.primary, size: 22),
-                            ),
-                            validator: (val) {
-                              if (val == null || val.trim().isEmpty) {
-                                return 'يرجى إدخال اسم المستخدم.';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 14),
-
-                          TextFormField(
-                            controller: _passwordController,
-                            obscureText: _obscurePassword,
-                            textInputAction: TextInputAction.done,
-                            onFieldSubmitted: (_) => auth.isLoading ? null : _handleLogin(),
-                            decoration: InputDecoration(
-                              labelText: 'كلمة المرور',
-                              hintText: '••••••••',
-                              prefixIcon: const Icon(Icons.lock_outline_rounded, color: AppColors.primary, size: 22),
-                              suffixIcon: IconButton(
-                                icon: Icon(
-                                  _obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                                  size: 20,
-                                  color: AppColors.textMuted,
-                                ),
-                                onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                              ),
-                            ),
-                            validator: (val) {
-                              if (val == null || val.isEmpty) {
-                                return 'يرجى إدخال كلمة المرور.';
-                              }
-                              return null;
-                            },
-                          ),
-
-                          if (auth.errorMessage != null) ...[
-                            const SizedBox(height: 14),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: AppColors.dangerSoft,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppColors.error.withValues(alpha: 0.3)),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 18),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      auth.errorMessage!,
-                                      style: const TextStyle(
-                                        fontFamily: 'Cairo',
-                                        fontSize: 12.5,
-                                        color: AppColors.error,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-
-                          const SizedBox(height: 20),
-
-                          ElevatedButton(
-                            onPressed: auth.isLoading ? null : _handleLogin,
-                            style: ElevatedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(54),
-                            ),
-                            child: auth.isLoading
-                                ? const SizedBox(
-                                    height: 22,
-                                    width: 22,
-                                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
-                                  )
-                                : const Text(
-                                    'دخول للنظام',
-                                    style: TextStyle(fontFamily: 'Cairo', fontSize: 16, fontWeight: FontWeight.bold),
-                                  ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    const Text(
-                      'اتصال مشفر مباشر مع سيرفر الرشيدي ERP',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textMuted),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _username,
+                  enabled: !busy,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.username],
+                  onFieldSubmitted: (_) => _passwordFocus.requestFocus(),
+                  validator: (value) => value?.trim().isNotEmpty == true
+                      ? null
+                      : 'أدخل اسم المستخدم',
+                  decoration: const InputDecoration(
+                    labelText: 'اسم المستخدم',
+                    prefixIcon: Icon(Icons.person_outline_rounded),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _password,
+                  focusNode: _passwordFocus,
+                  enabled: !busy,
+                  obscureText: _hiddenPassword,
+                  textInputAction: TextInputAction.go,
+                  autofillHints: const [AutofillHints.password],
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onFieldSubmitted: (_) => _signIn(),
+                  validator: (value) =>
+                      value?.isNotEmpty == true ? null : 'أدخل كلمة المرور',
+                  decoration: InputDecoration(
+                    labelText: 'كلمة المرور',
+                    prefixIcon: const Icon(Icons.lock_outline_rounded),
+                    suffixIcon: IconButton(
+                      tooltip: _hiddenPassword
+                          ? 'إظهار كلمة المرور'
+                          : 'إخفاء كلمة المرور',
+                      onPressed: () =>
+                          setState(() => _hiddenPassword = !_hiddenPassword),
+                      icon: Icon(_hiddenPassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined),
+                    ),
+                  ),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 12),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(error,
+                        style: const TextStyle(color: AppColors.error)),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: _ready && !busy ? _signIn : null,
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size(48, 54)),
+                  child: busy
+                      ? const SizedBox.square(
+                          dimension: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('دخول'),
+                ),
+              ],
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ServerSettingsDialog extends StatefulWidget {
+  const _ServerSettingsDialog(
+      {required this.initialAddress, required this.api});
+
+  final String initialAddress;
+  final ApiClient api;
+
+  @override
+  State<_ServerSettingsDialog> createState() => _ServerSettingsDialogState();
+}
+
+class _ServerSettingsDialogState extends State<_ServerSettingsDialog> {
+  late final TextEditingController _address =
+      TextEditingController(text: widget.initialAddress);
+  final _form = GlobalKey<FormState>();
+  bool _testing = false;
+  bool? _reachable;
+
+  String? _validate(String? value) {
+    try {
+      widget.api.normalizeServerUrl(value ?? '');
+      return null;
+    } on ApiException catch (error) {
+      return error.message;
+    }
+  }
+
+  Future<void> _test() async {
+    if (!_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _testing = true;
+      _reachable = null;
+    });
+    final reachable = await widget.api.pingServer(_address.text);
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      _reachable = reachable;
+    });
+  }
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('إعدادات السيرفر'),
+      scrollable: true,
+      content: Form(
+        key: _form,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextFormField(
+              controller: _address,
+              enabled: !_testing,
+              validator: _validate,
+              onChanged: (_) {
+                if (_reachable != null) setState(() => _reachable = null);
+              },
+              keyboardType: TextInputType.url,
+              textDirection: TextDirection.ltr,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'عنوان السيرفر'),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: _testing ? null : _test,
+              child: Text(_testing ? 'جاري اختبار الاتصال…' : 'اختبار الاتصال'),
+            ),
+            if (_reachable != null)
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _reachable!
+                      ? 'تم الاتصال بالسيرفر'
+                      : 'تعذر الوصول إلى السيرفر',
+                  style: TextStyle(
+                      color: _reachable! ? AppColors.primary : AppColors.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إلغاء')),
+        FilledButton(
+          onPressed: _testing
+              ? null
+              : () {
+                  if (_form.currentState!.validate()) {
+                    Navigator.pop(
+                        context, widget.api.normalizeServerUrl(_address.text));
+                  }
+                },
+          child: const Text('حفظ'),
+        ),
+      ],
     );
   }
 }

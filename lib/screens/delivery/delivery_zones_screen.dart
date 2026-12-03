@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/constants/colors.dart';
 import '../../core/network/api_client.dart';
+import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
 import '../../widgets/async_views.dart';
 import '../../widgets/numeric_keypad_sheet.dart';
@@ -107,6 +108,7 @@ class _DeliveryZonesScreenState extends State<DeliveryZonesScreen> {
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -133,6 +135,8 @@ class _DeliveryZonesScreenState extends State<DeliveryZonesScreen> {
       return (z['name']?.toString() ?? '').toLowerCase().contains(q);
     }).toList();
 
+    final canCreate = context.watch<AuthProvider>().allows('add_delivery_zone');
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -152,7 +156,7 @@ class _DeliveryZonesScreenState extends State<DeliveryZonesScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: canCreate ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.add_location_alt_rounded),
@@ -161,7 +165,7 @@ class _DeliveryZonesScreenState extends State<DeliveryZonesScreen> {
           style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold),
         ),
         onPressed: () => _showZoneDialog(),
-      ),
+      ) : null,
       body: _isLoading
           ? const AppLoadingView(message: 'جاري تحميل مناطق التوصيل...')
           : _error != null
@@ -262,7 +266,7 @@ class _DeliveryZonesScreenState extends State<DeliveryZonesScreen> {
                               title: 'لا توجد مناطق توصيل مطابقة',
                               icon: Icons.map_outlined,
                               actionLabel: 'إضافة منطقة',
-                              onAction: () => _showZoneDialog(),
+                              onAction: canCreate ? () => _showZoneDialog() : null,
                             )
                           : RefreshIndicator(
                               onRefresh: _loadZones,

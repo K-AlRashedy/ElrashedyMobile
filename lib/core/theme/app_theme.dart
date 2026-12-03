@@ -4,12 +4,19 @@ import '../constants/colors.dart';
 class AppTheme {
   static const String fontFamily = 'Cairo';
 
-  static ThemeData get lightTheme {
+  static final lightTheme = _buildLightTheme();
+
+  static ThemeData _buildLightTheme() {
     final baseScheme = ColorScheme.fromSeed(
       seedColor: AppColors.primary,
       primary: AppColors.primary,
       secondary: AppColors.secondary,
       surface: AppColors.surface,
+      onSurface: AppColors.textPrimary,
+      primaryContainer: AppColors.primaryLight,
+      onPrimaryContainer: AppColors.primaryDark,
+      outline: AppColors.borderStrong,
+      outlineVariant: AppColors.border,
       error: AppColors.error,
       brightness: Brightness.light,
     );
@@ -25,14 +32,13 @@ class AppTheme {
         backgroundColor: Colors.white,
         foregroundColor: AppColors.textPrimary,
         elevation: 0,
-        scrolledUnderElevation: 1,
-        shadowColor: Color(0x14000000),
-        centerTitle: true,
+        scrolledUnderElevation: 0,
+        centerTitle: false,
         surfaceTintColor: Colors.transparent,
         iconTheme: IconThemeData(color: AppColors.textPrimary, size: 22),
         titleTextStyle: TextStyle(
           fontFamily: fontFamily,
-          fontSize: 17,
+          fontSize: 18,
           fontWeight: FontWeight.w800,
           color: AppColors.textPrimary,
         ),
@@ -53,8 +59,9 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        fillColor: AppColors.surfaceSubtle,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: const BorderSide(color: AppColors.border, width: 1.2),
@@ -149,9 +156,30 @@ class AppTheme {
           color: AppColors.textPrimary,
         ),
       ),
+      tabBarTheme: const TabBarThemeData(
+        labelColor: AppColors.primaryDark,
+        unselectedLabelColor: AppColors.textSecondary,
+        indicatorColor: AppColors.primary,
+        dividerColor: AppColors.border,
+        labelStyle: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+        unselectedLabelStyle:
+            TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        elevation: 2,
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+      listTileTheme: const ListTileThemeData(
+        iconColor: AppColors.primary,
+        textColor: AppColors.textPrimary,
+        minTileHeight: 56,
+      ),
       bottomSheetTheme: const BottomSheetThemeData(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
+        constraints: BoxConstraints(maxWidth: 640),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
         ),

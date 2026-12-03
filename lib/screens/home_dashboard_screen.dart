@@ -1,21 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/constants/colors.dart';
+import '../core/constants/config.dart';
+import '../core/layout.dart';
 import '../core/navigation/mobile_router.dart';
 import '../core/network/api_client.dart';
 import '../core/services/app_update_service.dart';
 import '../models/nav_item_model.dart';
+import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
-import '../providers/order_provider.dart';
 import '../widgets/app_feedback.dart';
-import 'hr/attendance_screen.dart';
-import 'orders/create_order_screen.dart';
-import 'orders/orders_list_screen.dart';
-import 'products/products_catalog_screen.dart';
-import 'reports/reports_hub_screen.dart';
-import 'safe/safe_screen.dart';
-import 'server_login_screen.dart';
+import '../widgets/os_brand.dart';
 import 'settings/settings_screen.dart';
 
 class HomeDashboardScreen extends StatefulWidget {
@@ -25,460 +23,412 @@ class HomeDashboardScreen extends StatefulWidget {
   State<HomeDashboardScreen> createState() => _HomeDashboardScreenState();
 }
 
-class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
-  final TextEditingController _navSearchCtrl = TextEditingController();
-  String _navQuery = '';
+class _HomeDashboardScreenState extends State<HomeDashboardScreen>
+    with WidgetsBindingObserver {
+  final _search = TextEditingController();
+  int _page = 0;
+  String? _groupId;
+  String _query = '';
+
+  static const _labels = ['الرئيسية', 'الأقسام', 'حسابي'];
+  static const _icons = [
+    Icons.home_outlined,
+    Icons.grid_view_outlined,
+    Icons.person_outline_rounded,
+  ];
+  static const _selectedIcons = [
+    Icons.home_rounded,
+    Icons.grid_view_rounded,
+    Icons.person_rounded,
+  ];
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final orderProvider = context.read<OrderProvider>();
-      context.read<AuthProvider>().refreshSession();
-      orderProvider.loadBootstrapBranches();
-      orderProvider.loadCatalog();
-
-      try {
-        final api = context.read<ApiClient>();
-        final updateInfo = await AppUpdateService.checkForUpdate(api);
-        if (updateInfo != null && updateInfo.hasUpdate && mounted) {
-          AppUpdateService.showUpdatePrompt(context, updateInfo);
-        }
-      } catch (_) {}
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_checkUpdate());
     });
+  }
+
+  Future<void> _checkUpdate() async {
+    if (AppConfig.isAndroid) return;
+    final update =
+        await AppUpdateService.checkForUpdate(context.read<ApiClient>());
+    if (mounted && update?.hasUpdate == true) {
+      AppUpdateService.showUpdatePrompt(context, update!);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(context.read<AuthProvider>().refreshSession());
+    }
   }
 
   @override
   void dispose() {
-    _navSearchCtrl.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _search.dispose();
     super.dispose();
   }
 
-  void _handleItemTap(NavItemModel item) {
-    MobileRouter.openNavItem(context, item);
+  void _selectPage(int page, {String? group}) {
+    FocusScope.of(context).unfocus();
+    _search.clear();
+    setState(() {
+      _page = page;
+      _groupId = group;
+      _query = '';
+    });
   }
 
-  Future<void> _showLogoutConfirmDialog() async {
+  Future<void> _refreshAccess() async {
+    final auth = context.read<AuthProvider>();
+    final refreshed = await auth.refreshSession();
+    if (!refreshed && mounted && auth.isAuthenticated) {
+      AppFeedback.showError(context, 'تعذر تحديث الأقسام. حاول مرة أخرى.');
+    }
+  }
+
+  Future<void> _logout() async {
     final confirmed = await AppConfirmDialog.show(
       context,
       title: 'تسجيل الخروج',
-      message: 'هل أنت متأكد من رغبتك في تسجيل الخروج من التطبيق؟',
+      message: 'هل تريد إنهاء الجلسة الحالية؟',
       confirmLabel: 'خروج',
       isDestructive: true,
     );
-    if (!confirmed || !mounted) return;
-    await context.read<AuthProvider>().logout();
-    if (mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const ServerLoginScreen()),
-      );
-    }
+    if (confirmed && mounted) await context.read<AuthProvider>().logout();
+  }
+
+  void _open(NavItemModel item) {
+    FocusScope.of(context).unfocus();
+    MobileRouter.openNavItem(context, item);
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final groups = auth.navGroups;
     final user = auth.user;
-    final navGroups = auth.navGroups;
+    if (user == null) return const SizedBox.shrink();
 
-    final q = _navQuery.trim().toLowerCase();
-    final filteredGroups = q.isEmpty
-        ? navGroups
-        : navGroups
-            .map((g) {
-              final groupMatches = g.title.toLowerCase().contains(q) || g.hint.toLowerCase().contains(q);
-              final matchedItems = groupMatches
-                  ? g.items
-                  : g.items
-                      .where((i) =>
-                          i.title.toLowerCase().contains(q) ||
-                          (i.url ?? '').toLowerCase().contains(q))
-                      .toList();
-              return NavGroupModel(
-                id: g.id,
-                title: g.title,
-                icon: g.icon,
-                color: g.color,
-                hint: g.hint,
-                items: matchedItems,
-              );
-            })
-            .where((g) => g.items.isNotEmpty)
-            .toList();
-
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: Colors.white,
-                border: Border.all(color: AppColors.border),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.asset('assets/images/logo_erp.png', fit: BoxFit.cover),
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Text('الرشيدي ERP'),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.insights_rounded, size: 22),
-            tooltip: 'التقارير والمؤشرات',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const ReportsHubScreen()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings_outlined, size: 22),
-            tooltip: 'الإعدادات',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.logout_rounded, color: AppColors.error, size: 22),
-            tooltip: 'تسجيل الخروج',
-            onPressed: _showLogoutConfirmDialog,
-          ),
-        ],
-      ),
-      body: RefreshIndicator(
-        color: AppColors.primary,
-        onRefresh: () async {
-          await context.read<AuthProvider>().refreshSession();
-          if (mounted) {
-            await context.read<OrderProvider>().loadBootstrapBranches();
-          }
-        },
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
-          children: [
-            // Hero Profile Card
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [AppColors.secondary, AppColors.secondaryLight],
-                  begin: Alignment.topRight,
-                  end: Alignment.bottomLeft,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tablet = usesTabletLayout(context, constraints.maxWidth);
+        final workspace = _workspace(groups, user, tablet: tablet);
+        return Scaffold(
+          appBar: tablet
+              ? null
+              : AppBar(
+                  title: const _Wordmark(),
+                  actions: _page == 2
+                      ? null
+                      : [
+                          IconButton(
+                            onPressed: _refreshAccess,
+                            tooltip: 'تحديث الأقسام',
+                            icon: const Icon(Icons.refresh_rounded),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                 ),
-                borderRadius: BorderRadius.circular(22),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x280F172A), blurRadius: 16, offset: Offset(0, 6)),
-                ],
-              ),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 26,
-                    backgroundColor: AppColors.primary,
-                    child: Text(
-                      user != null && user.displayName.isNotEmpty
-                          ? user.displayName.substring(0, 1).toUpperCase()
-                          : 'ر',
-                      style: const TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
+          body: tablet
+              ? SafeArea(
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: constraints.maxWidth >= 960 ? 244 : 196,
+                        child: _sidebar(groups),
+                      ),
+                      const VerticalDivider(width: 1),
+                      Expanded(child: workspace),
+                    ],
+                  ),
+                )
+              : SafeArea(top: false, bottom: false, child: workspace),
+          bottomNavigationBar: tablet
+              ? null
+              : DecoratedBox(
+                  decoration: const BoxDecoration(
+                    border: Border(top: BorderSide(color: AppColors.border)),
+                  ),
+                  child: NavigationBar(
+                    backgroundColor: AppColors.surface,
+                    indicatorColor: AppColors.primaryLight,
+                    height: 66,
+                    selectedIndex: _page,
+                    onDestinationSelected: _selectPage,
+                    destinations: List.generate(
+                      _labels.length,
+                      (index) => NavigationDestination(
+                        icon: Icon(_icons[index]),
+                        selectedIcon: Icon(_selectedIcons[index],
+                            color: AppColors.primaryDark),
+                        label: _labels[index],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'مرحباً، ${user?.displayName ?? 'المستخدم'}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'Cairo',
-                            fontSize: 16.5,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary.withValues(alpha: 0.28),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                user?.isSuperuser == true ? 'مدير عام' : 'صلاحيات مفعلة',
-                                style: const TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFC8F0AC),
-                                ),
-                              ),
-                            ),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.storefront_rounded, size: 14, color: Colors.white70),
-                                const SizedBox(width: 4),
-                                Text(
-                                  user?.branchName ?? 'المركز الرئيسي',
-                                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: Colors.white70),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _sidebar(List<NavGroupModel> groups) {
+    return Material(
+      color: AppColors.surface,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 20, 12, 16),
+        children: [
+          const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6), child: _Wordmark()),
+          const SizedBox(height: 24),
+          for (var index = 0; index < _labels.length; index++)
+            _sidebarTile(
+              label: _labels[index],
+              icon: _icons[index],
+              selected: _page == index && _groupId == null,
+              onTap: () => _selectPage(index),
+            ),
+          if (groups.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 14),
+              child: Divider(),
+            ),
+            for (final group in groups)
+              _sidebarTile(
+                label: group.title,
+                icon: group.iconData,
+                selected: _page == 1 && _groupId == group.id,
+                onTap: () => _selectPage(1, group: group.id),
               ),
-            ),
-
-            const SizedBox(height: 18),
-
-            // Quick Actions
-            const Row(
-              children: [
-                Icon(Icons.bolt_rounded, color: AppColors.accentAmber, size: 21),
-                SizedBox(width: 6),
-                Text(
-                  'الوصول السريع',
-                  style: TextStyle(fontFamily: 'Cairo', fontSize: 15.5, fontWeight: FontWeight.w800),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-
-            Row(
-              children: [
-                Expanded(
-                  child: _buildActionTile(
-                    title: 'إنشاء طلب',
-                    subtitle: 'صرف بضاعة وخامات',
-                    icon: Icons.add_shopping_cart_rounded,
-                    gradient: const [AppColors.primary, AppColors.primaryDark],
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const CreateOrderScreen(initialType: 'order')),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildActionTile(
-                    title: 'أمر تحويل',
-                    subtitle: 'تحويل بين الفروع',
-                    icon: Icons.local_shipping_rounded,
-                    gradient: const [Color(0xFF2563EB), Color(0xFF1D4ED8)],
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const CreateOrderScreen(initialType: 'transfer')),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildSecondaryTile(
-                    title: 'الطلبات',
-                    icon: Icons.receipt_long_rounded,
-                    color: AppColors.accentPurple,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const OrdersListScreen()),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildSecondaryTile(
-                    title: 'الأصناف',
-                    icon: Icons.inventory_2_rounded,
-                    color: AppColors.accentAmber,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const ProductsCatalogScreen()),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildSecondaryTile(
-                    title: 'الحضور',
-                    icon: Icons.access_time_filled_rounded,
-                    color: AppColors.info,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const AttendanceScreen()),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildSecondaryTile(
-                    title: 'الخزينة',
-                    icon: Icons.account_balance_wallet_rounded,
-                    color: AppColors.success,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SafeScreen()),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 22),
-
-            // Quick Section Search
-            Row(
-              children: [
-                const Icon(Icons.apps_rounded, color: AppColors.primary, size: 20),
-                const SizedBox(width: 6),
-                const Expanded(
-                  child: Text(
-                    'أقسام النظام',
-                    style: TextStyle(fontFamily: 'Cairo', fontSize: 15.5, fontWeight: FontWeight.w800),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: Text(
-                    '${filteredGroups.length} أقسام',
-                    style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, fontWeight: FontWeight.bold, color: AppColors.textSecondary),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-
-            TextField(
-              controller: _navSearchCtrl,
-              decoration: InputDecoration(
-                hintText: 'ابحث عن شاشة أو قسم (مثال: جرد، رواتب، مصروفات)...',
-                prefixIcon: const Icon(Icons.search_rounded, color: AppColors.primary),
-                suffixIcon: _navQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear_rounded, size: 19),
-                        onPressed: () {
-                          _navSearchCtrl.clear();
-                          setState(() => _navQuery = '');
-                        },
-                      )
-                    : null,
-              ),
-              onChanged: (v) => setState(() => _navQuery = v),
-            ),
-            const SizedBox(height: 12),
-
-            if (filteredGroups.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Center(
-                  child: Text(
-                    _navQuery.isNotEmpty ? 'لا توجد شاشات مطابقة للبحث "$_navQuery"' : 'لا توجد أقسام مفعلة لهذا الحساب حالياً.',
-                    style: const TextStyle(fontFamily: 'Cairo', color: AppColors.textSecondary),
-                  ),
-                ),
-              )
-            else
-              ...filteredGroups.map((group) => _buildDynamicGroupCard(group, forceExpand: _navQuery.isNotEmpty)),
           ],
-        ),
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: 0,
-        onTap: (index) {
-          if (index == 1) {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const CreateOrderScreen()),
-            );
-          } else if (index == 2) {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const OrdersListScreen()),
-            );
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.dashboard_rounded), label: 'الرئيسية'),
-          BottomNavigationBarItem(icon: Icon(Icons.add_circle_rounded), label: 'رفع طلب'),
-          BottomNavigationBarItem(icon: Icon(Icons.receipt_long_rounded), label: 'الطلبات'),
         ],
       ),
     );
   }
 
-  Widget _buildActionTile({
-    required String title,
-    required String subtitle,
+  Widget _sidebarTile({
+    required String label,
     required IconData icon,
-    required List<Color> gradient,
+    required bool selected,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(colors: gradient, begin: Alignment.topRight, end: Alignment.bottomLeft),
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(color: gradient.first.withValues(alpha: 0.28), blurRadius: 12, offset: const Offset(0, 5)),
+    return ListTile(
+      dense: true,
+      minTileHeight: 48,
+      horizontalTitleGap: 10,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      selected: selected,
+      selectedColor: AppColors.primaryDark,
+      selectedTileColor: AppColors.primaryLight,
+      leading: Icon(icon, size: 20),
+      title: Text(label,
+          style: TextStyle(
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
+      onTap: onTap,
+    );
+  }
+
+  Widget _workspace(List<NavGroupModel> groups, UserModel user,
+      {required bool tablet}) {
+    final visible = _filtered(groups);
+    final quick = [
+      for (final group in groups)
+        ...group.items.where((item) => item.quick).map((item) => (group, item)),
+    ].take(tablet ? 8 : 4);
+    final title = _labels[_page];
+    return RefreshIndicator(
+      onRefresh: _refreshAccess,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120),
+          child: ListView(
+            key: PageStorageKey((_page, _groupId)),
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(
+                tablet ? 28 : 16, tablet ? 22 : 14, tablet ? 28 : 16, 24),
+            children: [
+              if (tablet) ...[
+                Row(
+                  children: [
+                    Expanded(child: _heading(title)),
+                    if (_page != 2)
+                      IconButton(
+                        onPressed: _refreshAccess,
+                        tooltip: 'تحديث الأقسام',
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (_page == 0) ...[
+                _hero(user),
+                if (quick.isNotEmpty) ...[
+                  const SizedBox(height: 24),
+                  _heading('إجراءات سريعة'),
+                  const SizedBox(height: 12),
+                  _tiles(
+                    minWidth: 150,
+                    maxColumns: tablet ? 4 : 2,
+                    children: [
+                      for (final (group, item) in quick)
+                        _actionTile(item, group.resolvedColor),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 22),
+                _heading('الأقسام'),
+                const SizedBox(height: 12),
+                if (groups.isEmpty) _empty('لا توجد أقسام متاحة لحسابك.'),
+                if (groups.isNotEmpty) _groupTiles(groups, tablet),
+              ],
+              if (_page == 1) ...[
+                if (_groupId == null)
+                  TextField(
+                    controller: _search,
+                    onChanged: (value) => setState(() => _query = value.trim()),
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      hintText: 'ابحث عن قسم أو إجراء',
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'مسح البحث',
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () {
+                                _search.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                    ),
+                  )
+                else
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      onPressed: () => _selectPage(1),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      label: const Text('كل الأقسام'),
+                    ),
+                  ),
+                const SizedBox(height: 16),
+                if (visible.isEmpty)
+                  _empty(_query.isEmpty
+                      ? 'لا توجد أقسام متاحة.'
+                      : 'لا توجد نتائج مطابقة للبحث.'),
+                if (_query.isEmpty && _groupId == null)
+                  _groupTiles(groups, tablet)
+                else
+                  for (final (group, items) in visible) ...[
+                    _heading(group.title),
+                    const SizedBox(height: 10),
+                    _tiles(
+                      minWidth: 210,
+                      maxColumns: tablet ? 3 : 1,
+                      children: [
+                        for (final item in items)
+                          _actionTile(item, group.resolvedColor)
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+              ],
+              if (_page == 2) ...[
+                _hero(user),
+                const SizedBox(height: 20),
+                Card(
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: const Icon(Icons.tune_rounded),
+                        title: const Text('إعدادات التطبيق والتحديثات'),
+                        trailing: const Icon(Icons.chevron_right_rounded,
+                            textDirection: TextDirection.rtl),
+                        onTap: () =>
+                            Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => const SettingsScreen(),
+                        )),
+                      ),
+                      const Divider(),
+                      ListTile(
+                        leading: const Icon(Icons.logout_rounded,
+                            color: AppColors.error),
+                        title: const Text('تسجيل الخروج',
+                            style: TextStyle(color: AppColors.error)),
+                        onTap: _logout,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  List<(NavGroupModel, List<NavItemModel>)> _filtered(
+      List<NavGroupModel> groups) {
+    final query = _query.toLowerCase();
+    final result = <(NavGroupModel, List<NavItemModel>)>[];
+    for (final group in groups) {
+      if (_groupId != null && _groupId != group.id) continue;
+      final groupMatches = group.title.toLowerCase().contains(query) ||
+          group.hint.toLowerCase().contains(query);
+      final items = groupMatches
+          ? group.items
+          : group.items
+              .where((item) =>
+                  item.title.toLowerCase().contains(query) ||
+                  (item.url ?? '').toLowerCase().contains(query))
+              .toList();
+      if (items.isNotEmpty) result.add((group, items));
+    }
+    return result;
+  }
+
+  Widget _hero(UserModel user) {
+    final theme = Theme.of(context);
+    return OsGreenPanel(
+      child: SizedBox(
+        width: double.infinity,
+        child: Padding(
+          padding: const EdgeInsets.all(22),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.22),
-                  borderRadius: BorderRadius.circular(12),
+              Text(
+                _page == 2 ? user.name : 'أهلاً، ${user.name}',
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w900,
                 ),
-                child: Icon(icon, color: Colors.white, size: 24),
               ),
-              const SizedBox(height: 12),
-              Text(
-                title,
-                style: const TextStyle(fontFamily: 'Cairo', fontSize: 15.5, fontWeight: FontWeight.w800, color: Colors.white),
-              ),
-              Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: Colors.white.withValues(alpha: 0.88)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Icon(Icons.storefront_outlined,
+                      size: 18, color: AppColors.primaryAccent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      user.branchName,
+                      style: const TextStyle(
+                          color: AppColors.primaryAccent,
+                          fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -487,120 +437,141 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     );
   }
 
-  Widget _buildSecondaryTile({
-    required String title,
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
+  Widget _heading(String text) => Text(
+        text,
+        style: Theme.of(context)
+            .textTheme
+            .titleLarge
+            ?.copyWith(fontWeight: FontWeight.w900),
+      );
+
+  Widget _empty(String text) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(text,
+              style: const TextStyle(color: AppColors.textSecondary)),
+        ),
+      );
+
+  Widget _groupTiles(List<NavGroupModel> groups, bool tablet) => _tiles(
+        minWidth: 210,
+        maxColumns: tablet ? 3 : 1,
+        children: [
+          for (final group in groups)
+            _WorkspaceTile(
+              icon: group.iconData,
+              color: group.resolvedColor,
+              title: group.title,
+              onTap: () => _selectPage(1, group: group.id),
+              showArrow: true,
+            ),
+        ],
+      );
+
+  Widget _actionTile(NavItemModel item, Color color) => _WorkspaceTile(
+        icon: item.iconData,
+        color: color,
+        title: item.title,
+        onTap: () => _open(item),
+      );
+
+  Widget _tiles({
+    required double minWidth,
+    required int maxColumns,
+    required List<Widget> children,
+  }) =>
+      LayoutBuilder(
+        builder: (context, constraints) {
+          const gap = 10.0;
+          final columns = ((constraints.maxWidth + gap) / (minWidth + gap))
+              .floor()
+              .clamp(1, maxColumns);
+          final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+          return Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final child in children) SizedBox(width: width, child: child)
+            ],
+          );
+        },
+      );
+}
+
+class _WorkspaceTile extends StatelessWidget {
+  const _WorkspaceTile({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.onTap,
+    this.showArrow = false,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final VoidCallback onTap;
+  final bool showArrow;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.border),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(11),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 66),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: Row(
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.09),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: SizedBox.square(
+                      dimension: 38, child: Icon(icon, color: color, size: 20)),
                 ),
-                child: Icon(icon, color: color, size: 21),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w800, height: 1.5),
+                  ),
                 ),
-              ),
-            ],
+                if (showArrow)
+                  const Icon(Icons.chevron_right_rounded,
+                      textDirection: TextDirection.rtl,
+                      color: AppColors.textMuted),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+}
 
-  Widget _buildDynamicGroupCard(NavGroupModel group, {bool forceExpand = false}) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Theme(
-        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          key: PageStorageKey('${group.id}_$forceExpand'),
-          initiallyExpanded: forceExpand || group.id == 'orders' || group.id == 'sales',
-          tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          leading: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: group.resolvedColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(group.iconData, color: group.resolvedColor, size: 22),
+class _Wordmark extends StatelessWidget {
+  const _Wordmark();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        OsMark(size: 38),
+        SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            AppConfig.appName,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          title: Text(
-            group.title,
-            style: const TextStyle(fontFamily: 'Cairo', fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
-          ),
-          subtitle: group.hint.isNotEmpty
-              ? Text(group.hint, style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary))
-              : null,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: group.items.map((item) {
-                  return InkWell(
-                    onTap: () => _handleItemTap(item),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(item.iconData, size: 17, color: group.resolvedColor),
-                          const SizedBox(width: 6),
-                          Text(
-                            item.title,
-                            style: const TextStyle(
-                              fontFamily: 'Cairo',
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ],
         ),
-      ),
+      ],
     );
   }
 }

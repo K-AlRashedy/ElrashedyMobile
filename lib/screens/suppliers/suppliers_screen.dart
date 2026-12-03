@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/constants/colors.dart';
+import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
@@ -28,7 +29,7 @@ class SuppliersScreen extends StatefulWidget {
 }
 
 class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+  late ModuleTabs _tabController;
   final _uuid = const Uuid();
   Timer? _supplierDebounce;
   ApiCancelToken? _supplierCancelToken;
@@ -55,27 +56,38 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
   List<Map<String, dynamic>> _receipts = [];
   bool _isLoadingReceipts = false;
   String? _receiptsError;
+  final TextEditingController _receiptSearchCtrl = TextEditingController();
+  String _receiptDatePreset = 'all';
+  String _receiptSummaryTotal = '0.00';
+  int _receiptSummaryCount = 0;
 
   // Tab 3: Operations Log
   List<Map<String, dynamic>> _operations = [];
   bool _isLoadingOperations = false;
   String? _operationsError;
+  final TextEditingController _opSearchCtrl = TextEditingController();
+  String _opDatePreset = 'all';
 
   // Stock Products for Bills
   List<Map<String, dynamic>> _stockProducts = [];
   String? _stockProductsError;
 
+
   ApiClient get _api => context.read<ApiClient>();
+  AuthProvider get _auth => context.read<AuthProvider>();
+  bool get _canAddSupplier => _auth.allows('addsupplier');
+  bool get _canAddBill => _auth.allows('addbill');
 
   @override
   void initState() {
     super.initState();
     _withBalanceOnly = widget.withBalanceOnly;
-    _tabController = TabController(
-      length: 4,
-      vsync: this,
-      initialIndex: widget.initialTab.clamp(0, 3),
-    );
+    _tabController = ModuleTabs(context, this, widget.initialTab, const [
+        ['suppliers', 'getSuppliers', 'addsupplier', 'suppliers_with_balance'],
+        ['bills', 'addbill', 'updatebill'],
+        ['supplier_receipts', 'print_all_receipts'],
+        ['operations'],
+    ]);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) {
         if (_tabController.index == 0) _loadSuppliers();
@@ -87,9 +99,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     });
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       await Future.wait([
-        _loadSuppliers(),
-        _loadStockProducts(),
+        if (_tabController.ids.contains(0) || _canAddBill) _loadSuppliers(),
+        if (_canAddBill) _loadStockProducts(),
         if (_tabController.index == 1) _loadBills(),
         if (_tabController.index == 2) _loadReceipts(),
         if (_tabController.index == 3) _loadOperations(),
@@ -107,8 +120,40 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
   void dispose() {
     _supplierDebounce?.cancel();
     _supplierCancelToken?.cancel();
+    _receiptSearchCtrl.dispose();
+    _opSearchCtrl.dispose();
     _tabController.dispose();
     super.dispose();
+  }
+
+  String _normalizeArabic(String input) {
+    return input
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\u064b-\u065f\u0670]'), '')
+        .replaceAll(RegExp('[أإآ]'), 'ا')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ة', 'ه');
+  }
+
+  Map<String, String> _presetDateParams(String preset) {
+    final nowDt = DateTime.now();
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    if (preset == 'today') {
+      final s = fmt(nowDt);
+      return {'start_date': s, 'end_date': s};
+    }
+    if (preset == 'yesterday') {
+      final y = nowDt.subtract(const Duration(days: 1));
+      final s = fmt(y);
+      return {'start_date': s, 'end_date': s};
+    }
+    if (preset == 'month') {
+      final first = DateTime(nowDt.year, nowDt.month, 1);
+      return {'start_date': fmt(first), 'end_date': fmt(nowDt)};
+    }
+    return {};
   }
 
   List<Map<String, dynamic>> _mapList(dynamic raw) {
@@ -200,10 +245,21 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
   Future<void> _loadReceipts() async {
     setState(() { _isLoadingReceipts = true; _receiptsError = null; });
     try {
-      final res = await _api.get('/api/v1/purchases/receipts/', queryParams: {'page_size': '100'});
+      final query = <String, String>{'page_size': '100', ..._presetDateParams(_receiptDatePreset)};
+      final q = _receiptSearchCtrl.text.trim();
+      if (q.isNotEmpty) query['q'] = q;
+      final res = await _api.get('/api/v1/purchases/receipts/', queryParams: query);
       if (res is Map<String, dynamic> && mounted) {
+        final list = _mapList(res['results']);
+        final summary = res['summary'] is Map ? res['summary'] as Map : null;
+        final fallbackSum = list.fold<double>(
+          0,
+          (acc, r) => acc + (double.tryParse('${r['amount'] ?? 0}') ?? 0),
+        );
         setState(() {
-          _receipts = _mapList(res['results']);
+          _receipts = list;
+          _receiptSummaryTotal = summary?['total_amount']?.toString() ?? fallbackSum.toStringAsFixed(2);
+          _receiptSummaryCount = (summary?['count'] as int?) ?? list.length;
           _isLoadingReceipts = false;
         });
       }
@@ -215,7 +271,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
   Future<void> _loadOperations() async {
     setState(() { _isLoadingOperations = true; _operationsError = null; });
     try {
-      final res = await _api.get('/api/v1/purchases/operations/', queryParams: {'page_size': '100'});
+      final query = <String, String>{'page_size': '100', ..._presetDateParams(_opDatePreset)};
+      final q = _opSearchCtrl.text.trim();
+      if (q.isNotEmpty) query['q'] = q;
+      final res = await _api.get('/api/v1/purchases/operations/', queryParams: query);
       if (res is Map<String, dynamic> && mounted) {
         setState(() {
           _operations = _mapList(res['results']);
@@ -244,6 +303,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -372,6 +432,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => Container(
         padding: const EdgeInsets.all(22),
@@ -669,6 +730,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -918,6 +980,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -1210,20 +1273,12 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('المشتريات والموردون'),
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          labelColor: AppColors.primary,
-          unselectedLabelColor: AppColors.textSecondary,
-          indicatorColor: AppColors.primary,
-          labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13),
-          tabs: const [
-            Tab(text: 'الموردون والأرصدة'),
-            Tab(text: 'فواتير المشتريات'),
-            Tab(text: 'سندات الصرف'),
-            Tab(text: 'سجل العمليات'),
-          ],
-        ),
+        bottom: _tabController.bar(const [
+          Tab(text: 'الموردون'),
+          Tab(text: 'فواتير المشتريات'),
+          Tab(text: 'سندات الصرف'),
+          Tab(text: 'سجل العمليات'),
+        ]),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
@@ -1236,7 +1291,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
           ),
         ],
       ),
-      floatingActionButton: (_tabController.index == 0 || _tabController.index == 1)
+      floatingActionButton: ((_tabController.index == 0 && _canAddSupplier) || (_tabController.index == 1 && _canAddBill))
           ? FloatingActionButton.extended(
               backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
@@ -1245,10 +1300,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
               onPressed: () => _tabController.index == 1 ? _showBillFormSheet() : _showSupplierFormSheet(),
             )
           : null,
-      body: TabBarView(
-        controller: _tabController,
-        children: [_buildSuppliersTab(), _buildBillsTab(), _buildReceiptsTab(), _buildOperationsTab()],
-      ),
+      body: _tabController.view([_buildSuppliersTab(), _buildBillsTab(), _buildReceiptsTab(), _buildOperationsTab()]),
     );
   }
 
@@ -1284,8 +1336,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
                   },
                 ),
               ),
-              const SizedBox(width: 8),
-              FilterChip(
+              if (_auth.allows('suppliers_with_balance')) const SizedBox(width: 8),
+              if (_auth.allows('suppliers_with_balance')) FilterChip(
                 label: const Text('بأرصدة فقط', style: TextStyle(fontFamily: 'Cairo', fontSize: 12)),
                 selected: _withBalanceOnly,
                 selectedColor: AppColors.primaryLight,
@@ -1303,7 +1355,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
               : _suppliersError != null
                   ? AppErrorView(message: _suppliersError!, onRetry: _loadSuppliers)
                   : _suppliers.isEmpty
-                      ? AppEmptyView(title: 'لا يوجد موردون مطابقون', actionLabel: 'إضافة مورد جديد', onAction: () => _showSupplierFormSheet())
+                      ? AppEmptyView(title: 'لا يوجد موردون مطابقون', actionLabel: 'إضافة مورد جديد', onAction: _canAddSupplier ? () => _showSupplierFormSheet() : null)
                       : RefreshIndicator(
                           onRefresh: _loadSuppliers,
                           child: ListView.separated(
@@ -1368,12 +1420,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
   }
 
   Widget _buildBillsTab() {
-    final q = _billSearch.trim().toLowerCase();
+    final q = _normalizeArabic(_billSearch);
     final filtered = _bills.where((b) {
       if (q.isEmpty) return true;
-      final id = '${b['id']}';
-      final sup = (b['supplier']?['name'] ?? '').toString().toLowerCase();
-      return id.contains(q) || sup.contains(q);
+      final hay = _normalizeArabic('${b['id']} ${b['supplier']?['name'] ?? ''} ${b['branch']?['name'] ?? ''}');
+      return hay.contains(q);
     }).toList();
 
     return Column(
@@ -1430,7 +1481,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
               : _billsError != null
                   ? AppErrorView(message: _billsError!, onRetry: _loadBills)
                   : filtered.isEmpty
-                      ? AppEmptyView(title: 'لا توجد فواتير مشتريات مطابقة', actionLabel: 'إنشاء فاتورة مشتريات', onAction: () => _showBillFormSheet())
+                      ? AppEmptyView(title: 'لا توجد فواتير مشتريات مطابقة', actionLabel: 'إنشاء فاتورة مشتريات', onAction: _canAddBill ? () => _showBillFormSheet() : null)
                       : RefreshIndicator(
                           onRefresh: _loadBills,
                           child: ListView.separated(
@@ -1486,88 +1537,269 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
   }
 
   Widget _buildReceiptsTab() {
-    if (_isLoadingReceipts) return const AppLoadingView(message: 'جاري تحميل سندات الصرف...');
-    if (_receiptsError != null) return AppErrorView(message: _receiptsError!, onRetry: _loadReceipts);
-    if (_receipts.isEmpty) return const AppEmptyView(title: 'لا توجد سندات صرف موردين مسجلة');
-    return RefreshIndicator(
-      onRefresh: _loadReceipts,
-      child: ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: _receipts.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 10),
-        itemBuilder: (ctx, i) {
-          final r = _receipts[i];
-          return Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.border)),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(color: AppColors.primaryLight, borderRadius: BorderRadius.circular(12)),
-                  child: const Icon(Icons.request_quote_rounded, color: AppColors.primary, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('إيصال #${r['id']} • ${r['supplier']?['name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
-                      Text('طريقة الدفع: ${r['payment_method']} • الفواتير المسددة: ${r['bills_count'] ?? 0}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary)),
-                      if ((r['notes']?.toString() ?? '').isNotEmpty) Text('${r['notes']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textMuted)),
-                    ],
+    final normQ = _normalizeArabic(_receiptSearchCtrl.text);
+    final visibleReceipts = normQ.isEmpty
+        ? _receipts
+        : _receipts.where((r) {
+            final hay = _normalizeArabic(
+              '${r['id'] ?? ''} ${r['supplier']?['name'] ?? ''} ${r['notes'] ?? ''} ${r['payment_method'] ?? ''}',
+            );
+            return hay.contains(normQ);
+          }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _receiptSearchCtrl,
+                      decoration: InputDecoration(
+                        hintText: 'ابحث باسم المورد أو الملاحظات...',
+                        prefixIcon: const Icon(Icons.search_rounded, color: AppColors.primary),
+                        isDense: true,
+                        suffixIcon: _receiptSearchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded, size: 18),
+                                onPressed: () {
+                                  _receiptSearchCtrl.clear();
+                                  _loadReceipts();
+                                },
+                              )
+                            : null,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (_) => _loadReceipts(),
+                    ),
                   ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _loadReceipts,
+                    style: FilledButton.styleFrom(minimumSize: const Size(52, 42)),
+                    child: const Text('بحث', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final p in const [
+                      ('all', 'الكل'),
+                      ('today', 'اليوم'),
+                      ('yesterday', 'أمس'),
+                      ('month', 'هذا الشهر'),
+                    ]) ...[
+                      _chip(p.$2, _receiptDatePreset == p.$1, () {
+                        setState(() => _receiptDatePreset = p.$1);
+                        _loadReceipts();
+                      }),
+                      const SizedBox(width: 6),
+                    ],
+                  ],
                 ),
-                Text('${r['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.primary)),
-              ],
-            ),
-          );
-        },
-      ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(color: AppColors.primaryLight, borderRadius: BorderRadius.circular(10)),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'السندات: $_receiptSummaryCount',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'الإجمالي: $_receiptSummaryTotal ج.م',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontFamily: 'Cairo', fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.primary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _isLoadingReceipts
+              ? const AppLoadingView(message: 'جاري تحميل سندات الصرف...')
+              : _receiptsError != null
+                  ? AppErrorView(message: _receiptsError!, onRetry: _loadReceipts)
+                  : visibleReceipts.isEmpty
+                      ? const AppEmptyView(title: 'لا توجد سندات صرف موردين مطابقة')
+                      : RefreshIndicator(
+                          onRefresh: _loadReceipts,
+                          child: ListView.separated(
+                            padding: const EdgeInsets.all(16),
+                            itemCount: visibleReceipts.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 10),
+                            itemBuilder: (ctx, i) {
+                              final r = visibleReceipts[i];
+                              return Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.border)),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(color: AppColors.primaryLight, borderRadius: BorderRadius.circular(12)),
+                                      child: const Icon(Icons.request_quote_rounded, color: AppColors.primary, size: 22),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('إيصال #${r['id']} • ${r['supplier']?['name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
+                                          Text('طريقة الدفع: ${r['payment_method']} • الفواتير المسددة: ${r['bills_count'] ?? 0}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary)),
+                                          if ((r['notes']?.toString() ?? '').isNotEmpty) Text('${r['notes']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textMuted)),
+                                        ],
+                                      ),
+                                    ),
+                                    Text('${r['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.primary)),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+        ),
+      ],
     );
   }
 
   Widget _buildOperationsTab() {
-    if (_isLoadingOperations) return const AppLoadingView(message: 'جاري تحميل سجل العمليات...');
-    if (_operationsError != null) return AppErrorView(message: _operationsError!, onRetry: _loadOperations);
-    if (_operations.isEmpty) return const AppEmptyView(title: 'لا توجد عمليات مالية مسجلة');
-    return RefreshIndicator(
-      onRefresh: _loadOperations,
-      child: ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: _operations.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 10),
-        itemBuilder: (ctx, i) {
-          final op = _operations[i];
-          final bill = op['bill'] as Map<String, dynamic>?;
-          final dt = (op['datetime']?.toString() ?? '').split('T').first;
-          return Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.border)),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(color: AppColors.infoSoft, borderRadius: BorderRadius.circular(12)),
-                  child: const Icon(Icons.history_edu_rounded, color: AppColors.info, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('فاتورة #${op['bill_id']} • ${bill?['supplier']?['name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13.5)),
-                      Text('${op['status'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary)),
-                      Text(dt, style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textMuted)),
-                    ],
+    final normQ = _normalizeArabic(_opSearchCtrl.text);
+    final visibleOps = normQ.isEmpty
+        ? _operations
+        : _operations.where((op) {
+            final bill = op['bill'] as Map<String, dynamic>?;
+            final hay = _normalizeArabic(
+              '${op['bill_id'] ?? ''} ${bill?['supplier']?['name'] ?? ''} ${op['status'] ?? ''}',
+            );
+            return hay.contains(normQ);
+          }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _opSearchCtrl,
+                      decoration: InputDecoration(
+                        hintText: 'ابحث باسم المورد أو رقم الفاتورة...',
+                        prefixIcon: const Icon(Icons.search_rounded, color: AppColors.primary),
+                        isDense: true,
+                        suffixIcon: _opSearchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded, size: 18),
+                                onPressed: () {
+                                  _opSearchCtrl.clear();
+                                  _loadOperations();
+                                },
+                              )
+                            : null,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (_) => _loadOperations(),
+                    ),
                   ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _loadOperations,
+                    style: FilledButton.styleFrom(minimumSize: const Size(52, 42)),
+                    child: const Text('بحث', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final p in const [
+                      ('all', 'الكل'),
+                      ('today', 'اليوم'),
+                      ('yesterday', 'أمس'),
+                      ('month', 'هذا الشهر'),
+                    ]) ...[
+                      _chip(p.$2, _opDatePreset == p.$1, () {
+                        setState(() => _opDatePreset = p.$1);
+                        _loadOperations();
+                      }),
+                      const SizedBox(width: 6),
+                    ],
+                  ],
                 ),
-                Text('${op['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.primary)),
-              ],
-            ),
-          );
-        },
-      ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _isLoadingOperations
+              ? const AppLoadingView(message: 'جاري تحميل سجل العمليات...')
+              : _operationsError != null
+                  ? AppErrorView(message: _operationsError!, onRetry: _loadOperations)
+                  : visibleOps.isEmpty
+                      ? const AppEmptyView(title: 'لا توجد عمليات مالية مطابقة')
+                      : RefreshIndicator(
+                          onRefresh: _loadOperations,
+                          child: ListView.separated(
+                            padding: const EdgeInsets.all(16),
+                            itemCount: visibleOps.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 10),
+                            itemBuilder: (ctx, i) {
+                              final op = visibleOps[i];
+                              final bill = op['bill'] as Map<String, dynamic>?;
+                              final dt = (op['datetime']?.toString() ?? '').split('T').first;
+                              return Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.border)),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(color: AppColors.infoSoft, borderRadius: BorderRadius.circular(12)),
+                                      child: const Icon(Icons.history_edu_rounded, color: AppColors.info, size: 22),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('فاتورة #${op['bill_id']} • ${bill?['supplier']?['name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13.5)),
+                                          Text('${op['status'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary)),
+                                          Text(dt, style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textMuted)),
+                                        ],
+                                      ),
+                                    ),
+                                    Text('${op['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.primary)),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+        ),
+      ],
     );
   }
 

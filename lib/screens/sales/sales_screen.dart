@@ -167,6 +167,7 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
         height: MediaQuery.of(ctx).size.height * 0.78,
@@ -323,6 +324,7 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -592,6 +594,7 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final canCreate = auth.allowsAny(const ['sell', 'mobile_app_download']);
     final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
     final filtered = _salesOrders.where((order) {
       final id = (order['id'] ?? '').toString();
@@ -620,13 +623,13 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
           IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'تحديث', onPressed: _loadSales),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: canCreate ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.add_rounded),
         label: const Text('أمر بيع جديد', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
         onPressed: () => _showSaleFormSheet(),
-      ),
+      ) : null,
       body: Column(
         children: [
           Container(
@@ -671,7 +674,7 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
                         ? AppEmptyView(
                             title: 'لا توجد أوامر بيع مطابقة',
                             actionLabel: 'إنشاء أمر بيع',
-                            onAction: () => _showSaleFormSheet(),
+                            onAction: canCreate ? () => _showSaleFormSheet() : null,
                           )
                         : RefreshIndicator(
                             onRefresh: _loadSales,

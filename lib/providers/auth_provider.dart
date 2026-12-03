@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/network/api_client.dart';
 import '../core/storage/secure_storage.dart';
@@ -18,6 +18,10 @@ class AuthProvider extends ChangeNotifier {
   String? _token;
   String _serverUrl = '';
   List<NavGroupModel> _navGroups = [];
+  Set<String> _destinations = {};
+  Set<String> _permissions = {};
+  int _navigationVersion = 0;
+  Future<bool>? _refresh;
   List<BranchModel> _userBranches = [];
   List<BranchModel> _allBranches = [];
   bool _isLoading = false;
@@ -28,6 +32,11 @@ class AuthProvider extends ChangeNotifier {
   String? get token => _token;
   String get serverUrl => _serverUrl;
   List<NavGroupModel> get navGroups => _navGroups;
+  int get navigationVersion => _navigationVersion;
+  bool allows(String destination) => _destinations.contains(destination);
+  bool allowsAny(Iterable<String> destinations) => destinations.any(allows);
+  bool hasPermission(String codename) =>
+      _user?.isSuperuser == true || _permissions.contains('factory.$codename');
   List<BranchModel> get userBranches => _userBranches;
   List<BranchModel> get allBranches => _allBranches.isNotEmpty ? _allBranches : _userBranches;
   bool get isAuthenticated => _token != null && _user != null;
@@ -46,12 +55,16 @@ class AuthProvider extends ChangeNotifier {
         href.contains('/pos/download');
   }
 
-  static List<NavGroupModel> filterMobileNavGroups(List<NavGroupModel> groups) {
+  static List<NavGroupModel> filterMobileNavGroups(
+    List<NavGroupModel> groups, {
+    bool Function(NavItemModel)? canOpen,
+  }) {
     final filtered = <NavGroupModel>[];
     for (final group in groups) {
-      final items = group.items.where((item) => !_isPosNavItem(item)).toList();
+      final items = group.items.where((item) =>
+          !_isPosNavItem(item) && (canOpen?.call(item) ?? true)).toList();
       if (items.isEmpty) continue;
-      final removedPos = items.length != group.items.length;
+      final removedPos = group.items.any(_isPosNavItem);
       filtered.add(NavGroupModel(
         id: group.id,
         title: (removedPos && group.id == 'sales') ? 'المبيعات والتوصيل' : group.title,
@@ -67,25 +80,81 @@ class AuthProvider extends ChangeNotifier {
   void _applySession(Map<String, dynamic> data, String token) {
     final userData = data['user'];
     if (userData is! Map<String, dynamic>) throw ApiException('بيانات المستخدم غير صالحة.');
+    final wasSuperuser = _user?.isSuperuser == true;
     _token = token;
     _user = UserModel.fromJson(userData);
     _api.setToken(token);
     final rawNav = data['nav'] as List<dynamic>? ?? [];
+    final groups = rawNav.whereType<Map<String, dynamic>>()
+        .map(NavGroupModel.fromJson).toList();
+    final rawPermissions = userData['permissions'];
+    final previousPermissions = _permissions;
+    const legacyPermissions = {
+      'add_cashin': 'add_cashin',
+      'products': 'view_products',
+      'addproduct': 'add_products',
+      'orders': 'view_orders',
+      'Rorders': 'view_orders',
+      'ordersrev': 'view_orders',
+      'collection': 'view_orders',
+    };
+    _permissions = rawPermissions is List
+        ? rawPermissions.whereType<String>().toSet()
+        : {
+            for (final group in groups)
+              for (final item in group.items)
+                if (legacyPermissions[item.url] case final String permission)
+                  'factory.$permission',
+          };
+    const protectedDestinations = {
+      'safe_pending_transactions': 'view_cashin',
+      'add_cashin': 'add_cashin',
+      'products': 'view_products',
+      'RMproducts': 'view_products',
+      'addproduct': 'add_products',
+      'excel': 'view_products',
+      'upload': 'change_products',
+      'orders': 'view_orders',
+      'Rorders': 'view_orders',
+      'ordersrev': 'view_orders',
+      'collection': 'view_orders',
+      'allorders': 'view_all_orders',
+      'addorder': 'add_orders',
+      'transfer': 'add_orders',
+    };
     _navGroups = filterMobileNavGroups(
-      rawNav.whereType<Map<String, dynamic>>().map(NavGroupModel.fromJson).toList(),
+      groups,
+      canOpen: (item) {
+        final permission = protectedDestinations[item.url];
+        return (permission == null || hasPermission(permission)) &&
+            (item.url != 'upload' || hasPermission('view_products')) &&
+            (item.url != 'allorders' || hasPermission('view_orders'));
+      },
     );
+    final destinations = {
+      for (final group in _navGroups)
+        for (final item in group.items)
+          if (item.url case final String destination) destination,
+    };
+    if (!setEquals(destinations, _destinations) ||
+        !setEquals(previousPermissions, _permissions) ||
+        wasSuperuser != (_user?.isSuperuser == true)) {
+      _navigationVersion++;
+      _destinations = destinations;
+    }
     final rawBranches = data['user_branches'] as List<dynamic>? ?? data['branches'] as List<dynamic>? ?? [];
     _userBranches = rawBranches.whereType<Map<String, dynamic>>().map(BranchModel.fromJson).toList();
     final rawAll = data['all_branches'] as List<dynamic>? ?? [];
-    if (rawAll.isNotEmpty) {
-      _allBranches = rawAll.whereType<Map<String, dynamic>>().map(BranchModel.fromJson).toList();
-    }
+    _allBranches = rawAll.whereType<Map<String, dynamic>>().map(BranchModel.fromJson).toList();
   }
 
   void _clearMemory() {
     _token = null;
     _user = null;
     _navGroups = [];
+    _destinations = {};
+    _permissions = {};
+    _refresh = null;
     _userBranches = [];
     _allBranches = [];
     _api.setToken(null);
@@ -137,17 +206,26 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  Future<bool> refreshSession() async {
+  Future<bool> refreshSession() {
+    if (_refresh case final pending?) return pending;
+    final operation = _refreshSession();
+    _refresh = operation;
+    return operation.whenComplete(() {
+      if (identical(_refresh, operation)) _refresh = null;
+    });
+  }
+
+  Future<bool> _refreshSession() async {
     final token = _token;
     if (token == null) return false;
     try {
       final data = await _api.get('/api/v1/bootstrap/');
-      if (data is! Map<String, dynamic>) return false;
+      if (_token != token || data is! Map<String, dynamic>) return false;
       _applySession(data, token);
       notifyListeners();
       return true;
     } on ApiException catch (error) {
-      if (error.isUnauthorized) expireSession();
+      if (_token == token && error.isUnauthorized) expireSession();
       return false;
     } catch (_) {
       return false;
@@ -170,7 +248,7 @@ class AuthProvider extends ChangeNotifier {
       final response = await _api.post('/api/v1/auth/login/', body: {
         'username': username.trim(),
         'password': password,
-        'device_name': deviceName ?? 'تطبيق الرشيدي للموبايل',
+        'device_name': deviceName ?? 'ElRashedy OS',
       });
       if (response is! Map<String, dynamic>) throw ApiException('استجابة غير متوقعة من السيرفر.');
       final token = response['token'];
@@ -194,7 +272,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> setServerUrl(String url, {bool resetSession = false}) async {
-    final normalized = ApiClient.normalizeUrl(url);
+    final normalized = _api.normalizeServerUrl(url);
     _serverUrl = normalized;
     _api.setBaseUrl(normalized);
     await _storage.saveServerUrl(normalized);
@@ -206,13 +284,15 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    try {
-      if (_token != null) await _api.post('/api/v1/auth/logout/');
-    } catch (_) {}
+    final revoke = _token == null
+        ? null
+        : _api.post('/api/v1/auth/logout/', timeout: const Duration(seconds: 4))
+            .then<void>((_) {}, onError: (Object _) {});
     _clearMemory();
     _errorMessage = null;
     _autoLoginNetworkError = false;
     await _storage.clearToken();
     notifyListeners();
+    await revoke;
   }
 }

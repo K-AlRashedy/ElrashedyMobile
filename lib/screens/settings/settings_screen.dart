@@ -8,7 +8,7 @@ import '../../core/network/api_client.dart';
 import '../../core/services/app_update_service.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
-import '../server_login_screen.dart';
+import 'privacy_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -25,7 +25,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkVersion());
+    if (!AppConfig.isAndroid) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkVersion());
+    }
   }
 
   Future<void> _checkVersion({bool showToastIfCurrent = false}) async {
@@ -43,7 +45,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _checkingUpdate = false;
       });
       if (info == null) {
-        const msg = 'تعذر التحقق من التحديثات (الخادم غير متصل أو لا يدعم الفحص).';
+        const msg =
+            'تعذر التحقق من التحديثات (الخادم غير متصل أو لا يدعم الفحص).';
         setState(() => _updateCheckError = msg);
         if (showToastIfCurrent) {
           AppFeedback.showError(context, msg);
@@ -55,7 +58,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else if (showToastIfCurrent) {
         AppFeedback.showSuccess(
           context,
-          'أنت تستخدم أحدث إصدار من تطبيق الرشيدي ERP (${AppUpdateService.currentVersion}).',
+          'أنت تستخدم أحدث إصدار من تطبيق ${AppConfig.appName} (${AppUpdateService.currentVersion}).',
         );
       }
     } catch (e) {
@@ -90,20 +93,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _showServerUrlDialog(AuthProvider auth) async {
-    final changed = await showDialog<bool>(
+    await showDialog<bool>(
       context: context,
       builder: (_) => _ChangeServerUrlDialog(auth: auth),
     );
-    if (changed == true && mounted) {
-      AppFeedback.showSuccess(
-        context,
-        'تم تغيير الخادم وإعادة ضبط الجلسة. سجّل الدخول الآن.',
-      );
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const ServerLoginScreen()),
-        (route) => false,
-      );
-    }
   }
 
   @override
@@ -115,7 +108,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text(
-          'الإعدادات ومركز تحميل التطبيقات',
+          'إعدادات التطبيق',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
         ),
       ),
@@ -220,148 +213,121 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-
           const SizedBox(height: 16),
-
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.system_update_rounded,
-                      color: AppColors.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'مركز تحميل وتحديث تطبيقات الرشيدي',
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
+          if (AppConfig.isAndroid)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.system_update_outlined),
+                title: const Text('التحديثات عبر Google Play'),
+                subtitle: const Text('الإصدار ${AppConfig.version}'),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                onTap: () =>
+                    _openDownloadPath(auth.serverUrl, AppConfig.playStoreUrl),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.system_update_rounded,
+                        color: AppColors.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'مركز تحميل وتحديث تطبيقات الرشيدي',
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                          ),
                         ),
                       ),
-                    ),
-                    if (_checkingUpdate)
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    else
-                      TextButton.icon(
-                        onPressed: () =>
-                            _checkVersion(showToastIfCurrent: true),
-                        icon: const Icon(Icons.refresh_rounded, size: 16),
-                        label: const Text(
-                          'فحص التحديثات',
-                          style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                      if (_checkingUpdate)
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        TextButton.icon(
+                          onPressed: () =>
+                              _checkVersion(showToastIfCurrent: true),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text(
+                            'فحص التحديثات',
+                            style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-                if (_updateCheckError != null) ...[
-                  const SizedBox(height: 8),
-                  AppInlineError(message: _updateCheckError!),
-                ],
-                if (_updateInfo != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    'أحدث إصدار على الخادم: ${_updateInfo!.latestVersion} · الإصدار المثبت: ${AppUpdateService.currentVersion}',
-                    style: const TextStyle(
-                      fontFamily: 'Cairo',
-                      fontSize: 12,
-                      color: AppColors.textSecondary,
-                    ),
+                    ],
                   ),
-                  if (_updateInfo!.releaseNotes.isNotEmpty) ...[
-                    const SizedBox(height: 4),
+                  if (_updateCheckError != null) ...[
+                    const SizedBox(height: 8),
+                    AppInlineError(message: _updateCheckError!),
+                  ],
+                  if (_updateInfo != null) ...[
+                    const SizedBox(height: 6),
                     Text(
-                      _updateInfo!.releaseNotes,
+                      'أحدث إصدار على الخادم: ${_updateInfo!.latestVersion} · الإصدار المثبت: ${AppUpdateService.currentVersion}',
                       style: const TextStyle(
                         fontFamily: 'Cairo',
-                        fontSize: 11.5,
-                        color: AppColors.textMuted,
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
                       ),
                     ),
-                  ],
-                ],
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                      ),
-                      icon: const Icon(Icons.android_rounded, size: 18),
-                      label: const Text(
-                        'Android (شامل APK)',
-                        style: TextStyle(
+                    if (_updateInfo!.releaseNotes.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        _updateInfo!.releaseNotes,
+                        style: const TextStyle(
                           fontFamily: 'Cairo',
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
+                          fontSize: 11.5,
+                          color: AppColors.textMuted,
                         ),
                       ),
-                      onPressed: () => _openDownloadPath(
-                        auth.serverUrl,
-                        (_updateInfo?.androidUrl.isNotEmpty ?? false)
-                            ? _updateInfo!.androidUrl
-                            : '/mobile-app/download/android/',
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.memory_rounded, size: 18),
-                      label: const Text(
-                        'Android arm64 (سريع)',
-                        style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
-                      ),
-                      onPressed: () => _openDownloadPath(
-                        auth.serverUrl,
-                        '/mobile-app/download/android-arm64/',
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.phone_iphone_rounded, size: 18),
-                      label: const Text(
-                        'iOS (آيفون IPA)',
-                        style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
-                      ),
-                      onPressed: () => _openDownloadPath(
-                        auth.serverUrl,
-                        (_updateInfo?.iosUrl.isNotEmpty ?? false)
-                            ? _updateInfo!.iosUrl
-                            : '/mobile-app/download/ios/',
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.desktop_windows_rounded, size: 18),
-                      label: const Text(
-                        'كاشير سطح المكتب POS',
-                        style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
-                      ),
-                      onPressed: () => _openDownloadPath(
-                        auth.serverUrl,
-                        '/pos/download/',
-                      ),
-                    ),
+                    ],
                   ],
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  if (auth.allowsAny(const [
+                    'mobile_app_download',
+                    'mobile_app_download_android',
+                    'mobile_app_download_android_arm64',
+                    'mobile_app_download_ios',
+                  ]))
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          icon:
+                              const Icon(Icons.phone_iphone_rounded, size: 18),
+                          label: const Text(
+                            'iOS (آيفون IPA)',
+                            style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                          ),
+                          onPressed: () => _openDownloadPath(
+                            auth.serverUrl,
+                            (_updateInfo?.iosUrl.isNotEmpty ?? false)
+                                ? _updateInfo!.iosUrl
+                                : '/mobile-app/download/ios/',
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             ),
-          ),
-
           const SizedBox(height: 16),
-
           Container(
             decoration: BoxDecoration(
               color: Colors.white,
@@ -400,6 +366,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: () => _showServerUrlDialog(auth),
                 ),
                 const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.privacy_tip_outlined),
+                  title: const Text('سياسة الخصوصية'),
+                  subtitle: const Text('استفسارات الخصوصية وطلبات حذف الحساب'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                        builder: (_) => const PrivacyScreen()),
+                  ),
+                ),
+                const Divider(height: 1),
                 const ListTile(
                   leading: Icon(Icons.info_outline, color: AppColors.primary),
                   title: Text(
@@ -411,7 +387,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'نسخة الموبايل ${AppUpdateService.currentVersion} (متوافق 100% مع Django ERP)',
+                    AppConfig.version,
                     style: TextStyle(
                       fontFamily: 'Cairo',
                       fontSize: 12,
@@ -421,8 +397,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading:
-                      const Icon(Icons.timer_outlined, color: AppColors.primary),
+                  leading: const Icon(Icons.timer_outlined,
+                      color: AppColors.primary),
                   title: const Text(
                     'مهلة الاتصال (Timeout)',
                     style: TextStyle(
@@ -443,9 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-
           const SizedBox(height: 24),
-
           FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: AppColors.error,
@@ -467,21 +441,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               final confirm = await AppConfirmDialog.show(
                 context,
                 title: 'تأكيد تسجيل الخروج',
-                message:
-                    'هل أنت متأكد من رغبتك في تسجيل الخروج من هذا الجهاز؟',
+                message: 'هل أنت متأكد من رغبتك في تسجيل الخروج من هذا الجهاز؟',
                 confirmLabel: 'تسجيل الخروج',
                 isDestructive: true,
               );
               if (confirm && context.mounted) {
                 await context.read<AuthProvider>().logout();
-                if (context.mounted) {
-                  Navigator.of(context).pushAndRemoveUntil(
-                    MaterialPageRoute(
-                      builder: (_) => const ServerLoginScreen(),
-                    ),
-                    (route) => false,
-                  );
-                }
               }
             },
           ),

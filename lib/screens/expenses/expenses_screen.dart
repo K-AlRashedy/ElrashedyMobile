@@ -33,8 +33,41 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   int? _selectedBranchId;
   String _canceledFilter = 'active'; // active | canceled | all
+  String _datePreset = 'all'; // all | today | yesterday | month
+  String _summaryTotal = '0.00';
+  int _summaryCount = 0;
 
   ApiClient get _api => context.read<ApiClient>();
+
+  String _normalizeArabic(String input) {
+    return input
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\u064b-\u065f\u0670]'), '')
+        .replaceAll(RegExp('[أإآ]'), 'ا')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ة', 'ه');
+  }
+
+  Map<String, String> _dateParams() {
+    final nowDt = DateTime.now();
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    if (_datePreset == 'today') {
+      final s = fmt(nowDt);
+      return {'start_date': s, 'end_date': s};
+    }
+    if (_datePreset == 'yesterday') {
+      final y = nowDt.subtract(const Duration(days: 1));
+      final s = fmt(y);
+      return {'start_date': s, 'end_date': s};
+    }
+    if (_datePreset == 'month') {
+      final first = DateTime(nowDt.year, nowDt.month, 1);
+      return {'start_date': fmt(first), 'end_date': fmt(nowDt)};
+    }
+    return {};
+  }
 
   @override
   void initState() {
@@ -79,6 +112,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     try {
       final params = <String, dynamic>{
         'page_size': '100',
+        ..._dateParams(),
         if (_selectedBranchId != null) 'beneficiary_branch_id': _selectedBranchId.toString(),
         if (_canceledFilter == 'active') 'is_canceled': 'false',
         if (_canceledFilter == 'canceled') 'is_canceled': 'true',
@@ -87,8 +121,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       final res = await _api.get('/api/v1/expenses/', queryParams: params, cancelToken: token);
       if (res is Map<String, dynamic> && mounted) {
         final raw = res['results'] as List<dynamic>? ?? res['expenses'] as List<dynamic>? ?? [];
+        final list = raw.whereType<Map<String, dynamic>>().toList();
+        final summary = res['summary'] is Map ? res['summary'] as Map : null;
+        final fallbackSum = list.fold<double>(
+          0,
+          (acc, e) => acc + (e['is_canceled'] == true ? 0 : (double.tryParse('${e['amount'] ?? 0}') ?? 0)),
+        );
         setState(() {
-          _expenses = raw.whereType<Map<String, dynamic>>().toList();
+          _expenses = list;
+          _summaryTotal = summary?['total_amount']?.toString() ?? fallbackSum.toStringAsFixed(2);
+          _summaryCount = (summary?['count'] as int?) ?? list.length;
           _isLoading = false;
         });
       }
@@ -131,6 +173,27 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
+  Future<int?> _pickAccountOption(
+    BuildContext ctx, {
+    required List<Map<String, dynamic>> items,
+    required int? selectedId,
+  }) {
+    return showModalBottomSheet<int>(
+      context: ctx,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => _ExpenseAccountPickerSheet(
+        items: items,
+        selectedId: selectedId,
+        normalize: _normalizeArabic,
+      ),
+    );
+  }
+
   Future<void> _showExpenseFormSheet({Map<String, dynamic>? existing}) async {
     if (_accounts.isEmpty) await _loadOptions();
     if (!mounted) return;
@@ -166,6 +229,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       builder: (sheetContext) => StatefulBuilder(
@@ -189,15 +253,42 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ),
                 const SizedBox(height: 10),
                 AppInlineError(message: formError),
-                DropdownButtonFormField<int>(
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'بند المصروف (الحساب) *'),
-                  value: accountOptions.any((a) => a['id'] == selectedAccountId) ? selectedAccountId : null,
-                  items: accountOptions
-                      .map((acc) => DropdownMenuItem<int>(value: acc['id'] as int, child: Text(acc['name']?.toString() ?? '', style: const TextStyle(fontFamily: 'Cairo'))))
-                      .toList(),
-                  onChanged: (val) => setSheetState(() => selectedAccountId = val),
-                ),
+                Builder(builder: (_) {
+                  final chosenAcc = accountOptions.where((a) => a['id'] == selectedAccountId).firstOrNull;
+                  final accTitle = chosenAcc?['name']?.toString() ?? 'اختر بند المصروف...';
+                  final accParent = chosenAcc?['parent_name']?.toString() ?? '';
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () async {
+                      final picked = await _pickAccountOption(
+                        ctx,
+                        items: accountOptions,
+                        selectedId: selectedAccountId,
+                      );
+                      if (picked != null && ctx.mounted) {
+                        setSheetState(() => selectedAccountId = picked);
+                      }
+                    },
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'بند المصروف (الحساب) *',
+                        isDense: true,
+                        suffixIcon: Icon(Icons.search_rounded, size: 20),
+                      ),
+                      child: Text(
+                        accParent.isNotEmpty ? '$accTitle — $accParent' : accTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 13.5,
+                          color: chosenAcc == null ? AppColors.textSecondary : AppColors.textPrimary,
+                          fontWeight: chosenAcc == null ? FontWeight.normal : FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  );
+                }),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<int>(
                   isExpanded: true,
@@ -275,7 +366,20 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final canCreate = auth.allows('addexpense');
     final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
+    final normQ = _normalizeArabic(_searchCtrl.text);
+    final visibleExpenses = normQ.isEmpty
+        ? _expenses
+        : _expenses.where((exp) {
+            final acc = exp['account'] as Map<String, dynamic>?;
+            final br = exp['beneficiary_branch'] as Map<String, dynamic>?;
+            final hay = _normalizeArabic(
+              '${acc?['name'] ?? ''} ${acc?['parent_name'] ?? ''} ${exp['reason'] ?? ''} '
+              '${br?['name'] ?? ''} ${exp['id'] ?? ''} ${exp['amount'] ?? ''}',
+            );
+            return hay.contains(normQ);
+          }).toList();
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -283,13 +387,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         title: const Text('سجل المصروفات'),
         actions: [IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'تحديث', onPressed: _loadExpenses)],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: canCreate ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.add_rounded),
         label: const Text('تسجيل مصروف', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
         onPressed: () => _showExpenseFormSheet(),
-      ),
+      ) : null,
       body: Column(
         children: [
           Container(
@@ -299,15 +403,50 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               children: [
                 TextField(
                   controller: _searchCtrl,
-                  decoration: const InputDecoration(
-                    hintText: 'ابحث ببيان المصروف...',
-                    prefixIcon: Icon(Icons.search_rounded, color: AppColors.primary, size: 22),
+                  decoration: InputDecoration(
+                    hintText: 'ابحث بالبند أو البيان أو الفرع...',
+                    prefixIcon: const Icon(Icons.search_rounded, color: AppColors.primary, size: 22),
                     isDense: true,
+                    suffixIcon: _searchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              _loadExpenses();
+                            },
+                          )
+                        : null,
                   ),
                   onChanged: (_) {
+                    setState(() {});
                     _debounce?.cancel();
                     _debounce = Timer(const Duration(milliseconds: 350), _loadExpenses);
                   },
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final preset in const [
+                        ('all', 'كل الفترات'),
+                        ('today', 'مصاريف اليوم'),
+                        ('yesterday', 'أمس'),
+                        ('month', 'هذا الشهر'),
+                      ]) ...[
+                        ChoiceChip(
+                          label: Text(preset.$2, style: TextStyle(fontFamily: 'Cairo', fontSize: 12, color: _datePreset == preset.$1 ? Colors.white : AppColors.textPrimary)),
+                          selected: _datePreset == preset.$1,
+                          selectedColor: AppColors.primaryDark,
+                          onSelected: (_) {
+                            setState(() => _datePreset = preset.$1);
+                            _loadExpenses();
+                          },
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
                 ),
                 if (branches.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -326,22 +465,57 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final entry in const [('active', 'النشطة'), ('canceled', 'الملغاة'), ('all', 'الكل')]) ...[
-                        ChoiceChip(
-                          label: Text(entry.$2, style: TextStyle(fontFamily: 'Cairo', fontSize: 12, color: _canceledFilter == entry.$1 ? Colors.white : AppColors.textPrimary)),
-                          selected: _canceledFilter == entry.$1,
-                          selectedColor: AppColors.primary,
-                          onSelected: (_) {
-                            setState(() => _canceledFilter = entry.$1);
-                            _loadExpenses();
-                          },
+                Row(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final entry in const [('active', 'النشطة'), ('canceled', 'الملغاة'), ('all', 'الكل')]) ...[
+                              ChoiceChip(
+                                label: Text(entry.$2, style: TextStyle(fontFamily: 'Cairo', fontSize: 12, color: _canceledFilter == entry.$1 ? Colors.white : AppColors.textPrimary)),
+                                selected: _canceledFilter == entry.$1,
+                                selectedColor: AppColors.primary,
+                                onSelected: (_) {
+                                  setState(() => _canceledFilter = entry.$1);
+                                  _loadExpenses();
+                                },
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                      ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryLight,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'النتائج: $_summaryCount مصروف',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'الإجمالي: $_summaryTotal ج.م',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontFamily: 'Cairo', fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.error),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -354,22 +528,22 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ? const AppLoadingView(message: 'جاري تحميل المصروفات...')
                 : _error != null
                     ? AppErrorView(message: _error!, onRetry: _loadExpenses)
-                    : _expenses.isEmpty
+                    : visibleExpenses.isEmpty
                         ? AppEmptyView(
                             title: 'لا توجد مصروفات مطابقة',
                             icon: Icons.receipt_long_outlined,
                             actionLabel: 'تسجيل مصروف جديد',
-                            onAction: () => _showExpenseFormSheet(),
+                            onAction: canCreate ? () => _showExpenseFormSheet() : null,
                           )
                         : RefreshIndicator(
                             onRefresh: _loadExpenses,
                             color: AppColors.primary,
                             child: ListView.separated(
                               padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
-                              itemCount: _expenses.length,
+                              itemCount: visibleExpenses.length,
                               separatorBuilder: (_, __) => const SizedBox(height: 10),
                               itemBuilder: (ctx, i) {
-                                final exp = _expenses[i];
+                                final exp = visibleExpenses[i];
                                 final isCanceled = exp['is_canceled'] == true;
                                 final isStandalone = exp['is_standalone'] == true;
                                 final shiftDone = !isStandalone && (exp['shift']?['is_done'] == true);
@@ -486,6 +660,93 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ExpenseAccountPickerSheet extends StatefulWidget {
+  final List<Map<String, dynamic>> items;
+  final int? selectedId;
+  final String Function(String) normalize;
+
+  const _ExpenseAccountPickerSheet({
+    required this.items,
+    this.selectedId,
+    required this.normalize,
+  });
+
+  @override
+  State<_ExpenseAccountPickerSheet> createState() => _ExpenseAccountPickerSheetState();
+}
+
+class _ExpenseAccountPickerSheetState extends State<_ExpenseAccountPickerSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = widget.normalize(_searchCtrl.text);
+    final filtered = widget.items.where((item) {
+      if (q.isEmpty) return true;
+      final combined = widget.normalize('${item['name'] ?? ''} ${item['parent_name'] ?? ''}');
+      return combined.contains(q);
+    }).toList();
+    final media = MediaQuery.of(context);
+    final availableHeight = (media.size.height - media.viewInsets.bottom - 48).clamp(220.0, media.size.height * 0.65);
+
+    return Padding(
+      padding: EdgeInsets.only(left: 16, right: 16, top: 14, bottom: media.viewInsets.bottom + 14),
+      child: SizedBox(
+        height: availableHeight,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('اختر بند المصروف', style: TextStyle(fontFamily: 'Cairo', fontSize: 16, fontWeight: FontWeight.bold)),
+                ),
+                IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(context)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _searchCtrl,
+              decoration: const InputDecoration(hintText: 'ابحث باسم البند...', prefixIcon: Icon(Icons.search_rounded), isDense: true),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: filtered.isEmpty
+                  ? const Center(child: Text('لا توجد بنود مطابقة', style: TextStyle(fontFamily: 'Cairo', color: AppColors.textSecondary)))
+                  : ListView.separated(
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final item = filtered[idx];
+                        final id = item['id'] as int;
+                        final parentName = item['parent_name']?.toString() ?? '';
+                        final isSel = id == widget.selectedId;
+                        return ListTile(
+                          dense: true,
+                          selected: isSel,
+                          selectedTileColor: AppColors.primaryLight,
+                          title: Text('${item['name'] ?? ''}', style: TextStyle(fontFamily: 'Cairo', fontWeight: isSel ? FontWeight.bold : FontWeight.w600)),
+                          subtitle: parentName.isNotEmpty ? Text(parentName, style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5)) : null,
+                          trailing: isSel ? const Icon(Icons.check_circle_rounded, color: AppColors.primary) : null,
+                          onTap: () => Navigator.pop(context, id),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

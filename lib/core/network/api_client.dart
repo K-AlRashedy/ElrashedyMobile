@@ -36,11 +36,16 @@ class ApiCancelToken {
 }
 
 class ApiClient {
-  ApiClient({http.Client? client, this.defaultTimeout = const Duration(seconds: 20)})
+  ApiClient({
+    http.Client? client,
+    this.defaultTimeout = const Duration(seconds: 20),
+    this.requireHttps = false,
+  })
       : _client = client ?? http.Client();
 
   final http.Client _client;
   final Duration defaultTimeout;
+  final bool requireHttps;
 
   String _baseUrl = AppConfig.defaultServerUrl;
   String? _token;
@@ -50,7 +55,7 @@ class ApiClient {
   String? get token => _token;
 
   void setBaseUrl(String url) {
-    _baseUrl = normalizeBaseUrl(url);
+    _baseUrl = normalizeServerUrl(url);
   }
 
   void setToken(String? token) {
@@ -59,10 +64,13 @@ class ApiClient {
 
   static String normalizeUrl(String url) => normalizeBaseUrl(url);
 
-  static String normalizeBaseUrl(String url) {
+  String normalizeServerUrl(String url) =>
+      normalizeBaseUrl(url, requireHttps: requireHttps);
+
+  static String normalizeBaseUrl(String url, {bool requireHttps = false}) {
     var cleaned = url.trim();
     if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
-      cleaned = 'http://$cleaned';
+      cleaned = '${requireHttps ? 'https' : 'http'}://$cleaned';
     }
     while (cleaned.endsWith('/')) {
       cleaned = cleaned.substring(0, cleaned.length - 1);
@@ -73,8 +81,11 @@ class ApiClient {
     } on FormatException {
       throw ApiException('عنوان السيرفر غير صالح.');
     }
-    if ((parsed.scheme != 'http' && parsed.scheme != 'https') || parsed.host.isEmpty || parsed.hasQuery || parsed.hasFragment) {
+    if ((parsed.scheme != 'http' && parsed.scheme != 'https') || parsed.host.isEmpty || parsed.hasQuery || parsed.hasFragment || parsed.userInfo.isNotEmpty) {
       throw ApiException('عنوان السيرفر غير صالح.');
+    }
+    if (requireHttps && parsed.scheme != 'https') {
+      throw ApiException('أدخل عنوان سيرفر يبدأ بـ https://.');
     }
     return cleaned;
   }
@@ -120,9 +131,14 @@ class ApiClient {
     if (cancelToken?.isCancelled ?? false) {
       throw ApiException('تم إلغاء الطلب.');
     }
+    final uri = _uri(endpoint, queryParams);
+    final requestHeaders = _headers(extra: headers, idempotencyKey: idempotencyKey);
+    final sessionToken = _token;
+    final serverUrl = _baseUrl;
     http.Request buildRequest() {
-      final request = http.Request(method.toUpperCase(), _uri(endpoint, queryParams))
-        ..headers.addAll(_headers(extra: headers, idempotencyKey: idempotencyKey));
+      final request = http.Request(method.toUpperCase(), uri)
+        ..followRedirects = !requireHttps
+        ..headers.addAll(requestHeaders);
       if (body != null) {
         request.headers['Content-Type'] = 'application/json';
         request.body = body is String ? body : jsonEncode(body);
@@ -135,7 +151,11 @@ class ApiClient {
       if (cancelToken?.isCancelled ?? false) throw ApiException('تم إلغاء الطلب.');
       try {
         final response = await _send(buildRequest(), timeout ?? defaultTimeout, cancelToken);
-        return _processResponse(response);
+        return _processResponse(
+          response,
+          sessionIsCurrent: sessionToken == _token && serverUrl == _baseUrl &&
+              !uri.path.endsWith('/auth/login/'),
+        );
       } on ApiException {
         rethrow;
       } on TimeoutException {
@@ -231,12 +251,15 @@ class ApiClient {
   }) async {
     if (cancelToken?.isCancelled ?? false) throw ApiException('تم إلغاء الطلب.');
     final request = http.MultipartRequest('POST', _uri(endpoint))
+      ..followRedirects = !requireHttps
       ..headers.addAll(_headers(idempotencyKey: idempotencyKey))
       ..fields.addAll(fields)
       ..files.addAll(files);
+    final sessionToken = _token;
+    final serverUrl = _baseUrl;
     try {
       final response = await _send(request, timeout ?? defaultTimeout, cancelToken);
-      return _processResponse(response);
+      return _processResponse(response, sessionIsCurrent: sessionToken == _token && serverUrl == _baseUrl);
     } on ApiException {
       rethrow;
     } on TimeoutException {
@@ -250,7 +273,7 @@ class ApiClient {
     }
   }
 
-  dynamic _processResponse(http.Response response) {
+  dynamic _processResponse(http.Response response, {required bool sessionIsCurrent}) {
     dynamic jsonBody;
     try {
       final text = utf8.decode(response.bodyBytes);
@@ -267,14 +290,16 @@ class ApiClient {
       else if (jsonBody['message'] != null) message = jsonBody['message'].toString();
       if (jsonBody['fields'] is Map) fields = Map<String, dynamic>.from(jsonBody['fields'] as Map);
     }
-    if (response.statusCode == 401) onUnauthorized?.call();
+    if (response.statusCode == 401 && sessionIsCurrent) onUnauthorized?.call();
     throw ApiException(message, response.statusCode, fields, jsonBody);
   }
 
   Future<bool> pingServer(String testUrl) async {
     try {
-      final baseUrl = normalizeBaseUrl(testUrl);
-      final response = await _client.get(Uri.parse('$baseUrl/api/v1/ping/')).timeout(const Duration(seconds: 15));
+      final baseUrl = normalizeServerUrl(testUrl);
+      final request = http.Request('GET', Uri.parse('$baseUrl/api/v1/ping/'))
+        ..followRedirects = !requireHttps;
+      final response = await _send(request, const Duration(seconds: 15), null);
       if (response.statusCode != 200) return false;
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       return body is Map && body['ok'] == true;

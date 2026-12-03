@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/constants/colors.dart';
+import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
@@ -20,7 +21,7 @@ class MasterDataScreen extends StatefulWidget {
 }
 
 class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+  late ModuleTabs _tabController;
   final TextEditingController _searchCtrl = TextEditingController();
   final _uuid = const Uuid();
 
@@ -37,11 +38,19 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
 
   ApiClient get _api => context.read<ApiClient>();
 
+  bool _canCreate(int tab) => context.read<AuthProvider>().allows(
+    const ['addunit', 'addbranch', 'addstoretype', 'addaccount'][tab],
+  );
+
   @override
   void initState() {
     super.initState();
-    final safeIndex = widget.initialTab.clamp(0, 3);
-    _tabController = TabController(length: 4, vsync: this, initialIndex: safeIndex);
+    _tabController = ModuleTabs(context, this, widget.initialTab, const [
+        ['units', 'addunit'],
+        ['branches', 'getBranches', 'addbranch'],
+        ['stores', 'addstoretype'],
+        ['accounts', 'addaccount'],
+    ]);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) setState(() {});
     });
@@ -81,10 +90,10 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
   Future<void> _loadAll() async {
     setState(() => _isLoading = true);
     await Future.wait([
-      _fetchTab(0, () => _api.get('/api/v1/catalog/units/', queryParams: {'page_size': '100'}), (v) => _units = v),
-      _fetchTab(1, () => _api.get('/api/v1/catalog/branches/', queryParams: {'page_size': '100'}), (v) => _branches = v),
-      _fetchTab(2, () => _api.get('/api/v1/catalog/stores/', queryParams: {'page_size': '100'}), (v) => _stores = v),
-      _fetchTab(3, () => _api.get('/api/v1/catalog/accounts/', queryParams: {'page_size': '100', 'include_inactive': 'true'}), (v) => _accounts = v),
+      if (_tabController.ids.contains(0)) _fetchTab(0, () => _api.get('/api/v1/catalog/units/', queryParams: {'page_size': '100'}), (v) => _units = v),
+      if (_tabController.ids.contains(1)) _fetchTab(1, () => _api.get('/api/v1/catalog/branches/', queryParams: {'page_size': '100'}), (v) => _branches = v),
+      if (_tabController.ids.contains(2)) _fetchTab(2, () => _api.get('/api/v1/catalog/stores/', queryParams: {'page_size': '100'}), (v) => _stores = v),
+      if (_tabController.ids.contains(3)) _fetchTab(3, () => _api.get('/api/v1/catalog/accounts/', queryParams: {'page_size': '100', 'include_inactive': 'true'}), (v) => _accounts = v),
     ]);
     if (mounted) setState(() => _isLoading = false);
   }
@@ -147,6 +156,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -281,6 +291,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -411,6 +422,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -513,6 +525,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
@@ -633,28 +646,20 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
       appBar: AppBar(
         title: const Text('البيانات الأساسية والحسابات'),
         actions: [IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'تحديث', onPressed: _loadAll)],
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          labelColor: AppColors.primary,
-          unselectedLabelColor: AppColors.textSecondary,
-          indicatorColor: AppColors.primary,
-          labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13),
-          tabs: [
-            Tab(text: 'الوحدات (${_units.length})'),
-            Tab(text: 'الفروع والأقسام (${_branches.length})'),
-            Tab(text: 'أنواع المخازن (${_stores.length})'),
-            Tab(text: 'شجرة الحسابات (${_accounts.length})'),
-          ],
-        ),
+        bottom: _tabController.bar(const [
+          Tab(text: 'الوحدات'),
+          Tab(text: 'الفروع والأقسام'),
+          Tab(text: 'أنواع المخازن'),
+          Tab(text: 'شجرة الحسابات'),
+        ]),
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: _canCreate(_tabController.index) ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.add_rounded),
         label: Text(fabLabels[_tabController.index], style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
         onPressed: _openCreateForCurrentTab,
-      ),
+      ) : null,
       body: _isLoading
           ? const AppLoadingView(message: 'جاري تحميل البيانات الأساسية...')
           : Column(
@@ -675,15 +680,12 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
                   ),
                 ),
                 Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [
+                  child: _tabController.view([
                       _buildUnitsList(query),
                       _buildBranchesList(query),
                       _buildStoresList(query),
                       _buildAccountsList(query),
-                    ],
-                  ),
+                    ]),
                 ),
               ],
             ),
@@ -693,7 +695,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
   Widget _buildUnitsList(String query) {
     if (_tabErrors[0] != null) return AppErrorView(message: _tabErrors[0]!, onRetry: _loadAll);
     final filtered = _units.where((u) => query.isEmpty || '${u['retail_name']} ${u['stock_name']} ${u['minimum_name']}'.toLowerCase().contains(query)).toList();
-    if (filtered.isEmpty) return AppEmptyView(title: 'لا توجد وحدات قياس مطابقة', actionLabel: 'إضافة وحدة جديدة', onAction: () => _showUnitFormSheet());
+    if (filtered.isEmpty) return AppEmptyView(title: 'لا توجد وحدات قياس مطابقة', actionLabel: 'إضافة وحدة جديدة', onAction: _canCreate(0) ? () => _showUnitFormSheet() : null);
 
     return RefreshIndicator(
       onRefresh: _loadAll,
@@ -768,7 +770,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
         const SizedBox(height: 6),
         Expanded(
           child: filtered.isEmpty
-              ? AppEmptyView(title: 'لا توجد فروع أو أقسام مطابقة', actionLabel: 'إضافة فرع جديد', onAction: () => _showBranchFormSheet())
+              ? AppEmptyView(title: 'لا توجد فروع أو أقسام مطابقة', actionLabel: 'إضافة فرع جديد', onAction: _canCreate(1) ? () => _showBranchFormSheet() : null)
               : RefreshIndicator(
                   onRefresh: _loadAll,
                   child: ListView.separated(
@@ -836,7 +838,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
   Widget _buildStoresList(String query) {
     if (_tabErrors[2] != null) return AppErrorView(message: _tabErrors[2]!, onRetry: _loadAll);
     final filtered = _stores.where((s) => query.isEmpty || (s['name']?.toString() ?? '').toLowerCase().contains(query)).toList();
-    if (filtered.isEmpty) return AppEmptyView(title: 'لا توجد أنواع مخازن مطابقة', actionLabel: 'إضافة مخزن جديد', onAction: () => _showStoreFormSheet());
+    if (filtered.isEmpty) return AppEmptyView(title: 'لا توجد أنواع مخازن مطابقة', actionLabel: 'إضافة مخزن جديد', onAction: _canCreate(2) ? () => _showStoreFormSheet() : null);
 
     return RefreshIndicator(
       onRefresh: _loadAll,
@@ -915,7 +917,7 @@ class _MasterDataScreenState extends State<MasterDataScreen> with SingleTickerPr
         const SizedBox(height: 6),
         Expanded(
           child: filtered.isEmpty
-              ? AppEmptyView(title: 'لا توجد حسابات مطابقة', actionLabel: 'إضافة حساب جديد', onAction: () => _showAccountFormSheet())
+              ? AppEmptyView(title: 'لا توجد حسابات مطابقة', actionLabel: 'إضافة حساب جديد', onAction: _canCreate(3) ? () => _showAccountFormSheet() : null)
               : RefreshIndicator(
                   onRefresh: _loadAll,
                   child: ListView.separated(

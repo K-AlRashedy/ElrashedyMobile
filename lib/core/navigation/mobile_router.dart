@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/nav_item_model.dart';
+import '../../providers/auth_provider.dart';
+import '../../widgets/app_feedback.dart';
 import '../../screens/admin/admin_users_screen.dart';
 import '../../screens/admin/data_console_screen.dart';
 import '../../screens/catalog/master_data_screen.dart';
@@ -52,11 +56,14 @@ class MobileRouter {
       case 'transfer':
         return const CreateOrderScreen(initialType: 'transfer');
       case 'orders':
-        return const OrdersListScreen(direction: 'outgoing', title: 'طلبات الصرف');
+        return const OrdersListScreen(
+            direction: 'outgoing', title: 'طلبات الصرف');
       case 'Rorders':
-        return const OrdersListScreen(direction: 'incoming', title: 'طلبات الاستلام');
+        return const OrdersListScreen(
+            direction: 'incoming', title: 'طلبات الاستلام');
       case 'ordersrev':
-        return const OrdersListScreen(direction: 'review', title: 'مراجعة الطلبات');
+        return const OrdersListScreen(
+            direction: 'review', title: 'مراجعة الطلبات');
       case 'allorders':
         return const OrdersListScreen(direction: 'all', title: 'جميع الطلبات');
       case 'collection':
@@ -66,11 +73,14 @@ class MobileRouter {
       case 'products':
         return const ProductsCatalogScreen(initialTab: 0);
       case 'addproduct':
-        return const ProductsCatalogScreen(initialTab: 0, initialAction: 'add_product');
+        return const ProductsCatalogScreen(
+            initialTab: 0, initialAction: 'add_product');
       case 'excel':
-        return const ProductsCatalogScreen(initialTab: 0, initialAction: 'export');
+        return const ProductsCatalogScreen(
+            initialTab: 0, initialAction: 'export');
       case 'upload':
-        return const ProductsCatalogScreen(initialTab: 0, initialAction: 'import');
+        return const ProductsCatalogScreen(
+            initialTab: 0, initialAction: 'import');
       case 'RMproducts':
         return const ProductsCatalogScreen(initialTab: 1);
       case 'complete':
@@ -80,7 +90,8 @@ class MobileRouter {
       case 'menu_sections':
         return const ProductsCatalogScreen(initialTab: 4);
       case 'add_menu_section':
-        return const ProductsCatalogScreen(initialTab: 4, initialAction: 'add_section');
+        return const ProductsCatalogScreen(
+            initialTab: 4, initialAction: 'add_section');
 
       // Master Data: Units, Branches, Store Types, Chart of Accounts
       case 'units':
@@ -123,9 +134,15 @@ class MobileRouter {
       case 'add_cashin':
         return const SafeScreen(initialTab: 0, initialAction: 'add_cashin');
       case 'direct_advances':
+      case 'advances_report':
         return const SafeScreen(initialTab: 1);
       case 'set_safe_balances':
         return const SafeScreen(initialTab: 2, initialAction: 'set_balances');
+      case 'safe_daily_report':
+        return _ErpWebReport(
+          title: item.title,
+          path: href.isEmpty ? '/factory/safe/daily-report/' : href,
+        );
 
       // Expenses
       case 'expenses':
@@ -138,7 +155,8 @@ class MobileRouter {
       case 'getSuppliers':
         return const SuppliersScreen(initialTab: 0);
       case 'addsupplier':
-        return const SuppliersScreen(initialTab: 0, initialAction: 'add_supplier');
+        return const SuppliersScreen(
+            initialTab: 0, initialAction: 'add_supplier');
       case 'suppliers_with_balance':
         return const SuppliersScreen(initialTab: 0, withBalanceOnly: true);
       case 'bills':
@@ -222,15 +240,61 @@ class MobileRouter {
   }
 
   static Future<dynamic> openNavItem(BuildContext context, NavItemModel item) {
+    final auth = context.read<AuthProvider>();
+    if (item.url == null || !auth.allows(item.url!)) {
+      return Future<dynamic>.value();
+    }
     final destination = resolveScreen(item);
     if (destination != null) {
-      return Navigator.of(context).push(MaterialPageRoute(builder: (_) => destination));
+      return Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1240),
+            child: destination,
+          ),
+        ),
+      ));
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('الوجهة غير معروفة: ${item.title}', style: const TextStyle(fontFamily: 'Cairo')),
+        content: Text('الوجهة غير معروفة: ${item.title}',
+            style: const TextStyle(fontFamily: 'Cairo')),
       ),
     );
     return Future<dynamic>.value();
+  }
+}
+
+class _ErpWebReport extends StatelessWidget {
+  const _ErpWebReport({required this.title, required this.path});
+
+  final String title;
+  final String path;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: FilledButton.icon(
+              icon: const Icon(Icons.open_in_new_rounded),
+              label: const Text('فتح تقرير الخزنة على الـ ERP'),
+              onPressed: () async {
+                final base = Uri.parse(context.read<AuthProvider>().serverUrl);
+                final uri = base.resolve(path);
+                final opened = uri.origin == base.origin &&
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                if (!opened && context.mounted) {
+                  AppFeedback.showError(context, 'تعذر فتح تقرير الخزنة.');
+                }
+              },
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

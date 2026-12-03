@@ -137,6 +137,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       builder: (sheetContext) => StatefulBuilder(
@@ -335,6 +336,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       builder: (sheetCtx) => Container(
@@ -406,6 +408,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final canCreate = auth.allows('manufacturing');
     final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
 
     return Scaffold(
@@ -414,13 +417,13 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
         title: const Text('التصنيع وأوامر التشغيل'),
         actions: [IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'تحديث', onPressed: _loadData)],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: canCreate ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.precision_manufacturing_rounded),
         label: const Text('أمر تشغيل جديد', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
         onPressed: () => _showManufacturingFormSheet(),
-      ),
+      ) : null,
       body: Column(
         children: [
           if (branches.isNotEmpty)
@@ -468,7 +471,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                             title: 'لا توجد أوامر تشغيل مسجلة',
                             icon: Icons.precision_manufacturing_outlined,
                             actionLabel: 'إنشاء أمر تشغيل',
-                            onAction: () => _showManufacturingFormSheet(),
+                            onAction: canCreate ? () => _showManufacturingFormSheet() : null,
                           )
                         : RefreshIndicator(
                             onRefresh: _loadData,

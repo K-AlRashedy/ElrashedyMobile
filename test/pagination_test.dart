@@ -119,7 +119,7 @@ void main() {
         }
         throw StateError('Unexpected request: ${request.url}');
       }));
-      final provider = OrderProvider(api);
+      final provider = OrderProvider(api, canBrowseCatalog: true, canSeeOrderHistory: true);
       addTearDown(provider.dispose);
       await provider.loadBootstrapBranches();
       provider.setOrderType('transfer');
@@ -147,7 +147,7 @@ void main() {
         requested = request.url;
         return http.Response(jsonEncode(pageResponse([])), 200, headers: {'content-type': 'application/json'});
       }));
-      final provider = OrderProvider(api);
+      final provider = OrderProvider(api, canBrowseCatalog: true, canSeeOrderHistory: true);
       addTearDown(provider.dispose);
 
       await provider.loadOrdersList(direction: 'incoming', status: 'locked', includeLocked: true);

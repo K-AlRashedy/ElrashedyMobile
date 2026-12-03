@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/colors.dart';
+import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
 import '../../models/branch_model.dart';
 import '../../providers/auth_provider.dart';
@@ -27,7 +28,7 @@ class ReportsHubScreen extends StatefulWidget {
 
 class _ReportsHubScreenState extends State<ReportsHubScreen>
     with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+  late ModuleTabs _tabController;
 
   bool _isLoading = true;
   String? _error;
@@ -72,11 +73,12 @@ class _ReportsHubScreenState extends State<ReportsHubScreen>
         ? widget.initialBranchReportType
         : 'profits';
 
-    _tabController = TabController(
-      length: 4,
-      vsync: this,
-      initialIndex: widget.initialTab.clamp(0, 3),
-    );
+    _tabController = ModuleTabs(context, this, widget.initialTab, const [
+        ['index', 'dashboard'],
+        ['branch_reports', 'last_month_expenses', 'branches_expenses', 'branches_sales', 'monthly_branches_sales'],
+        ['costanalysis'],
+        ['indirectCost'],
+    ]);
 
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) {
@@ -302,6 +304,7 @@ class _ReportsHubScreenState extends State<ReportsHubScreen>
       showModalBottomSheet(
         context: context,
         isScrollControlled: true,
+        useSafeArea: true,
         backgroundColor: Colors.white,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -554,36 +557,23 @@ class _ReportsHubScreenState extends State<ReportsHubScreen>
             onPressed: _loadAll,
           ),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          labelStyle: const TextStyle(
-            fontFamily: 'Cairo',
-            fontWeight: FontWeight.bold,
-            fontSize: 13,
-          ),
-          tabs: const [
-            Tab(text: 'المؤشرات العامة'),
-            Tab(text: 'تقارير الفروع الشهرية'),
-            Tab(text: 'التكلفة المباشرة والـ BOM'),
-            Tab(text: 'التكاليف غير المباشرة'),
-          ],
-        ),
+        bottom: _tabController.bar(const [
+          Tab(text: 'المؤشرات العامة'),
+          Tab(text: 'تقارير الفروع'),
+          Tab(text: 'التكلفة المباشرة'),
+          Tab(text: 'التكاليف غير المباشرة'),
+        ]),
       ),
       body: _isLoading
           ? const AppLoadingView(message: 'جاري تجميع التقارير المالية...')
           : _error != null
               ? AppErrorView(message: _error!, onRetry: _loadAll)
-              : TabBarView(
-                  controller: _tabController,
-                  children: [
+              : _tabController.view([
                     _buildDashboardTab(),
                     _buildBranchTab(),
                     _buildDirectCostTab(),
                     _buildIndirectCostsTab(),
-                  ],
-                ),
+                  ]),
     );
   }
 

@@ -6,13 +6,32 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      play_track:
+        description: "Google Play release track"
+        required: false
+        default: "production"
+        type: choice
+        options:
+          - production
+          - internal
+          - alpha
+          - beta
+      play_status:
+        description: "Google Play release status"
+        required: false
+        default: "completed"
+        type: choice
+        options:
+          - completed
+          - draft
 
 permissions:
   contents: write
 
 jobs:
   build-android:
-    name: 🤖 Build Android (APK)
+    name: 🤖 Build Android (AAB + APK) & Deploy Google Play
     runs-on: ubuntu-latest
 
     steps:
@@ -52,8 +71,65 @@ jobs:
       - name: Get Dependencies
         run: flutter pub get
 
+      - name: Run Flutter Tests
+        run: flutter test
+
+      - name: Resolve Version & Auto-Increment Build Number
+        id: version
+        run: |
+          RAW_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | tr -d '"\r')
+          VERSION_NAME="${RAW_VER%%+*}"
+          BASE_CODE="${RAW_VER##*+}"
+          if [ "$BASE_CODE" = "$RAW_VER" ] || [ -z "$BASE_CODE" ]; then
+            BASE_CODE=1
+          fi
+          BUILD_NUMBER=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Building versionName=$VERSION_NAME versionCode=$BUILD_NUMBER"
+
+      - name: Decode Release Keystore (if configured)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/alrashedy-release.keystore
+            cat <<EOF > android/key.properties
+          storePassword=$KEYSTORE_PASS
+          keyPassword=$KEY_PASS
+          keyAlias=$KEY_ALIAS
+          storeFile=alrashedy-release.keystore
+          EOF
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ Release signing secrets are not configured; building with debug signing fallback."
+          fi
+
+      - name: Build Release App Bundle (AAB)
+        run: |
+          flutter build appbundle --release \
+            --build-name="${{ steps.version.outputs.name }}" \
+            --build-number="${{ steps.version.outputs.code }}" \
+            --android-skip-build-dependency-validation
+
       - name: Build Release APK
-        run: flutter build apk --release --android-skip-build-dependency-validation
+        run: |
+          flutter build apk --release \
+            --build-name="${{ steps.version.outputs.name }}" \
+            --build-number="${{ steps.version.outputs.code }}" \
+            --android-skip-build-dependency-validation
+
+      - name: Upload Android AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElrashedyERP-Android-AAB
+          path: build/app/outputs/bundle/release/app-release.aab
+          retention-days: 30
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -61,6 +137,27 @@ jobs:
           name: ElrashedyERP-Android-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
+
+      - name: Deploy to Google Play
+        if: |
+          (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') &&
+          steps.signing.outputs.has_signing == 'true' &&
+          secrets.PLAY_SERVICE_ACCOUNT_JSON != ''
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.elrashedy.elrashedyos
+          releaseFiles: build/app/outputs/bundle/release/app-release.aab
+          track: ${{ inputs.play_track || vars.PLAY_TRACK || 'production' }}
+          status: ${{ inputs.play_status || vars.PLAY_RELEASE_STATUS || 'completed' }}
+          releaseName: "v${{ steps.version.outputs.name }} (${{ steps.version.outputs.code }})"
+
+      - name: Google Play Deployment Notice (when secrets missing)
+        if: |
+          (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') &&
+          (steps.signing.outputs.has_signing != 'true' || secrets.PLAY_SERVICE_ACCOUNT_JSON == '')
+        run: |
+          echo "::notice title=Google Play Auto-Deploy Waiting for Secrets::Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, and PLAY_SERVICE_ACCOUNT_JSON to repository secrets to enable automatic Google Play releases."
 
   build-ios:
     name: 🍎 Build iOS (IPA)
@@ -105,7 +202,27 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download Android Artifact
+      - name: Resolve Version
+        id: version
+        run: |
+          RAW_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | tr -d '"\r')
+          VERSION_NAME="${RAW_VER%%+*}"
+          BASE_CODE="${RAW_VER##*+}"
+          if [ "$BASE_CODE" = "$RAW_VER" ] || [ -z "$BASE_CODE" ]; then
+            BASE_CODE=1
+          fi
+          BUILD_NUMBER=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Download Android AAB
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ElrashedyERP-Android-AAB
+          path: dist-android
+
+      - name: Download Android APK
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -123,23 +240,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Elrashedy ERP Mobile (v1.2.0)"
+          name: "Elrashedy ERP Mobile (v${{ steps.version.outputs.name }}+${{ steps.version.outputs.code }})"
           make_latest: true
           body: |
-            ### 📱 التحديث الأحدث لتطبيق الرشيدي ERP (v1.2.0)
-            - بناء آلي لكل من **Android (APK)** و **iOS (IPA)**.
-            - نقطة بيع وكاشير متنقل وإغلاق الورديات بالرقم السري (`POS`).
-            - دورة الأوامر الشاملة: صرف، استلام، إلغاء، مراجعة، تحصيل، وقفل ثنائي (`Orders`).
-            - جرد المخزون، تقارير اليومية، وتسجيل الجرد الفعلي (`Stock`).
-            - دليل الموردين وفواتير المشتريات والاعتماد وسجل العمليات (`Suppliers & Bills`).
-            - أوامر البيع المسودة والمؤكدة واعتماد المبيعات (`Sales`).
-            - خطوط التصنيع وأوامر التشغيل ومكونات الإنتاج (`Manufacturing & BOM`).
-            - شؤون الموظفين، الحضور والانصراف، الإجازات، الجزاءات، ومسير الرواتب الآلي (`HR & Payroll`).
-            - لوحة تحكم الإدارة، إدارة المستخدمين، واستعلامات قاعدة البيانات الآمنة (`Admin & Data Console`).
-            - تقارير أداء الفروع، تحليل وتوزيع التكاليف غير المباشرة (`Reports Hub`).
-            - الخزينة، الورديات المعلقة، والسلفيات المباشرة (`Safe & Treasury`).
+            ### 📱 التحديث الأحدث لتطبيق الرشيدي ERP (v${{ steps.version.outputs.name }} • Build ${{ steps.version.outputs.code }})
+            - بناء آلي لكل من **Android (AAB + APK)** و **iOS (IPA)** مع النشر الآلي على Google Play عند توفر مفاتيح التوقيع والحساب الخدمي.
+            - إتاحة تقفيل وتعديل الورديات كاملة: **سلف الموظفين**، **سدادات الموردين**، و**مصاريف التشغيل على مستويين**.
+            - بحث فوري بالاسم والملاحظات والفرع وتصفية سلف اليوم / أمس / هذا الشهر في تبويب السلف.
           files: |
             dist-android/*.apk
+            dist-android/*.aab
             dist-ios/*.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

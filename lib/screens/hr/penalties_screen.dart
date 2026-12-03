@@ -168,6 +168,7 @@ class _PenaltiesScreenState extends State<PenaltiesScreen> {
     final resultStatus = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),

@@ -10,13 +10,20 @@ import '../models/order_model.dart';
 import '../models/product_model.dart';
 
 class OrderProvider extends ChangeNotifier {
-  OrderProvider(this._api) {
+  OrderProvider(
+    this._api, {
+    required this.canBrowseCatalog,
+    required this.canSeeOrderHistory,
+  }) {
     ordersPagination = PaginationController<OrderModel>(_fetchOrdersPage);
   }
 
   final ApiClient _api;
+  final bool canBrowseCatalog;
+  final bool canSeeOrderHistory;
   final _uuid = const Uuid();
   Timer? _searchDebounce;
+  bool _disposed = false;
   ApiCancelToken? _catalogCancelToken;
   int _catalogGeneration = 0;
 
@@ -93,6 +100,9 @@ class OrderProvider extends ChangeNotifier {
   }
 
   void setSearchQuery(String query, {bool immediate = false}) {
+    if (!canBrowseCatalog && query.trim() != _searchQuery.trim()) {
+      _clearCatalogResults();
+    }
     _searchQuery = query;
     notifyListeners();
     _searchDebounce?.cancel();
@@ -187,10 +197,28 @@ class OrderProvider extends ChangeNotifier {
 
   double getQuantityForProduct(int productId) => _cart[productId]?.quantity ?? 0;
 
+  void _clearCatalogResults() {
+    _catalogGeneration++;
+    _catalogCancelToken?.cancel();
+    _allProducts = [];
+    _categories = const ['الكل'];
+    _selectedCategory = 'الكل';
+    _catalogPage = 0;
+    _catalogHasNext = false;
+    _isLoadingCatalog = false;
+    _isLoadingMoreCatalog = false;
+    _errorMessage = null;
+  }
+
   Future<void> loadCatalog({bool refresh = true, String? query}) async {
     if (!refresh && (_isLoadingMoreCatalog || _isLoadingCatalog || !_catalogHasNext)) return;
 
     final effectiveQuery = (query ?? _searchQuery).trim();
+    if (!canBrowseCatalog && effectiveQuery.runes.length < 2) {
+      _clearCatalogResults();
+      notifyListeners();
+      return;
+    }
     final page = refresh ? 1 : _catalogPage + 1;
     final generation = refresh ? ++_catalogGeneration : _catalogGeneration;
 
@@ -256,6 +284,7 @@ class OrderProvider extends ChangeNotifier {
     _errorMessage = null;
     try {
       final response = await _api.get('/api/v1/bootstrap/');
+      if (_disposed) return;
       if (response is! Map<String, dynamic>) throw const FormatException('بيانات الفروع غير صالحة.');
       final rawAll = response['all_branches'] as List<dynamic>? ?? const [];
       final rawUser = response['user_branches'] as List<dynamic>? ?? const [];
@@ -270,11 +299,10 @@ class OrderProvider extends ChangeNotifier {
       _selectedFromBranch ??= _userBranches.isEmpty
           ? (_allBranches.isEmpty ? null : _allBranches.first)
           : _userBranches.first;
-      if (_allBranches.isNotEmpty) {
-        _selectedToBranch ??= _allBranches.firstWhere(
-          (branch) => branch.type == 'FACTORY' || branch.id != _selectedFromBranch?.id,
-          orElse: () => _allBranches.first,
-        );
+      if (_selectedToBranch == null) {
+        final destinations = _allBranches.where((branch) => branch.id != _selectedFromBranch?.id);
+        _selectedToBranch = destinations.where((branch) => branch.type == 'FACTORY').firstOrNull ??
+            destinations.firstOrNull;
       }
       notifyListeners();
       await loadTopProducts();
@@ -285,7 +313,7 @@ class OrderProvider extends ChangeNotifier {
   }
 
   Future<void> loadTopProducts() async {
-    if (_isLoadingTopProducts) return;
+    if (!canBrowseCatalog || !canSeeOrderHistory || _isLoadingTopProducts) return;
     _isLoadingTopProducts = true;
     _topProductsError = null;
     notifyListeners();
@@ -316,6 +344,7 @@ class OrderProvider extends ChangeNotifier {
   }
 
   Future<bool> submitOrder() async {
+    if (_isSubmitting) return false;
     if (_cart.isEmpty) {
       _errorMessage = 'السلة فارغة. يرجى إضافة أصناف أولاً.';
       notifyListeners();
@@ -350,7 +379,7 @@ class OrderProvider extends ChangeNotifier {
         throw ApiException(response is Map ? response['error']?.toString() ?? 'فشل رفع الطلب.' : 'فشل رفع الطلب.');
       }
       clearCart();
-      await ordersPagination.replaceFilters(_orderFilters);
+      if (canSeeOrderHistory) await ordersPagination.replaceFilters(_orderFilters);
       return true;
     } catch (error) {
       _errorMessage = error.toString();
@@ -392,7 +421,13 @@ class OrderProvider extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     _searchDebounce?.cancel();
     _catalogCancelToken?.cancel();
     ordersPagination.dispose();

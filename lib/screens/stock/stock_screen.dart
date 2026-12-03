@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/constants/colors.dart';
+import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
@@ -21,7 +22,7 @@ class StockScreen extends StatefulWidget {
 }
 
 class _StockScreenState extends State<StockScreen> with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+  late ModuleTabs _tabController;
   final _uuid = const Uuid();
   Timer? _searchDebounce;
   ApiCancelToken? _stockCancelToken;
@@ -40,6 +41,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
   List<Map<String, dynamic>> _catalogProducts = [];
 
   ApiClient get _api => context.read<ApiClient>();
+  bool get _canStocktake => context.read<AuthProvider>().allows('stockentry');
 
   @override
   void initState() {
@@ -47,11 +49,11 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
     final now = DateTime.now();
     _reportDate = now.hour < 9 ? now.subtract(const Duration(days: 1)) : now;
 
-    _tabController = TabController(
-      length: 3,
-      vsync: this,
-      initialIndex: widget.initialTab.clamp(0, 2),
-    );
+    _tabController = ModuleTabs(context, this, widget.initialTab, const [
+        ['stock', 'branchstocks', 'itemsearch'],
+        ['daily_Report'],
+        ['stockentry'],
+    ]);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) {
         if (_tabController.index == 1) _loadDailyReport();
@@ -61,14 +63,15 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
     });
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       final auth = context.read<AuthProvider>();
       final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
       if (branches.isNotEmpty) {
         _selectedBranchId = branches.first.id;
       }
       await Future.wait([
-        _loadStock(),
-        _loadCatalogProducts(),
+        if (_tabController.index == 0) _loadStock(),
+        if (_canStocktake) _loadCatalogProducts(),
         if (_tabController.index == 1) _loadDailyReport(),
       ]);
     });
@@ -260,6 +263,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -500,18 +504,11 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('المخزون والجرد واليومية'),
-        bottom: TabBar(
-          controller: _tabController,
-          labelColor: AppColors.primary,
-          unselectedLabelColor: AppColors.textSecondary,
-          indicatorColor: AppColors.primary,
-          labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13),
-          tabs: const [
-            Tab(text: 'أرصدة المخزون'),
-            Tab(text: 'الحركة اليومية'),
-            Tab(text: 'الجرد الفعلي'),
-          ],
-        ),
+        bottom: _tabController.bar(const [
+          Tab(text: 'أرصدة المخزون'),
+          Tab(text: 'الحركة اليومية'),
+          Tab(text: 'الجرد الفعلي'),
+        ]),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
@@ -525,13 +522,13 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: _canStocktake ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.fact_check_rounded),
         label: const Text('إدخال جرد فعلي', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
         onPressed: _showStocktakeSheet,
-      ),
+      ) : null,
       body: Column(
         children: [
           if (branches.isNotEmpty)
@@ -553,7 +550,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
                     selectedColor: AppColors.primary,
                     onSelected: (_) {
                       setState(() => _selectedBranchId = branch?.id);
-                      _loadStock();
+                      if (_tabController.index == 0) _loadStock();
                       if (_tabController.index == 1) _loadDailyReport();
                     },
                   );
@@ -561,9 +558,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
               ),
             ),
           Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
+            child: _tabController.view([
                 Column(
                   children: [
                     Padding(
@@ -590,7 +585,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
                                   ? AppEmptyView(
                                       title: 'لا توجد أرصدة مسجلة بهذا المخزن',
                                       actionLabel: 'إدخال جرد افتتاحي',
-                                      onAction: _showStocktakeSheet,
+                                      onAction: _canStocktake ? _showStocktakeSheet : null,
                                     )
                                   : RefreshIndicator(
                                       onRefresh: _loadStock,
@@ -616,8 +611,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
                                                     children: [
                                                       Text(item['product_name']?.toString() ?? '', style: const TextStyle(fontFamily: 'Cairo', fontSize: 14.5, fontWeight: FontWeight.bold)),
                                                       Text('الفرع: ${item['branch_name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary)),
-                                                    ],
-                                                  ),
+                                                    ]),
                                                 ),
                                                 const SizedBox(width: 8),
                                                 ConstrainedBox(
@@ -633,7 +627,7 @@ class _StockScreenState extends State<StockScreen> with SingleTickerProviderStat
                                                     ),
                                                   ),
                                                 ),
-                                                IconButton(
+                                                if (_canStocktake) IconButton(
                                                   icon: const Icon(Icons.edit_note_rounded, color: AppColors.primary),
                                                   tooltip: 'تسوية الرصيد',
                                                   onPressed: () => _showAdjustStockDialog(item),

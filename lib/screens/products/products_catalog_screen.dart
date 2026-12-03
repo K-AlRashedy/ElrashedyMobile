@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/colors.dart';
+import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
 import '../../models/product_model.dart';
 import '../../providers/auth_provider.dart';
@@ -33,7 +34,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
-  late TabController _tabController;
+  late ModuleTabs _tabController;
   Timer? _debounce;
   ApiCancelToken? _loadToken;
 
@@ -56,14 +57,28 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   bool _includeArchived = false;
   bool _initialized = false;
 
+
   ApiClient get _api => context.read<ApiClient>();
+  AuthProvider get _auth => context.read<AuthProvider>();
+  bool get _canViewCatalog => _auth.hasPermission('view_products');
+  bool get _canAddProduct => _auth.hasPermission('add_products');
+  bool get _canEditProducts => _canViewCatalog && _auth.hasPermission('change_products');
+  bool get _productFormOnly => widget.initialAction == 'add_product';
+  List<Map<String, dynamic>> _formMenuSections = [];
+  bool get _canAddSection => _auth.allows('add_menu_section');
+  bool get _canBatchUpdate => _canEditProducts;
 
   @override
   void initState() {
     super.initState();
-    final safeTab = widget.initialTab.clamp(0, 4);
-    _tabController =
-        TabController(length: 5, vsync: this, initialIndex: safeTab);
+    if (_productFormOnly) return;
+    _tabController = ModuleTabs(context, this, widget.initialTab, [
+        ['products', 'excel', 'upload'],
+        if (_canViewCatalog) ['RMproducts'] else [],
+        ['complete'],
+        ['not_complete'],
+        ['menu_sections', 'add_menu_section'],
+    ]);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) {
         setState(() {});
@@ -93,6 +108,11 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
     if (!_initialized) {
       _initialized = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_productFormOnly) {
+          _showProductFormSheet();
+          return;
+        }
         _loadLookups();
         if (_tabController.index == 4) {
           _loadMenuSections();
@@ -100,15 +120,11 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
           _loadProducts(reset: true);
         }
 
-        if (widget.initialAction == 'add_product') {
-          _showProductFormSheet();
-        } else if (widget.initialAction == 'add_section') {
+        if (widget.initialAction == 'add_section') {
           _showMenuSectionFormSheet();
         } else if (widget.initialAction == 'export' ||
             widget.initialAction == 'import') {
-          _showBatchExportImportSheet(
-            initialImport: widget.initialAction == 'import',
-          );
+          _showBatchExportImportSheet();
         }
       });
     }
@@ -118,7 +134,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   void dispose() {
     _debounce?.cancel();
     _loadToken?.cancel();
-    _tabController.dispose();
+    if (!_productFormOnly) _tabController.dispose();
     _searchCtrl.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -136,32 +152,27 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   }
 
   Future<void> _loadLookups() async {
+    if (!_canViewCatalog && !_canAddProduct) return;
     try {
       final results = await Future.wait([
-        _api.get('/api/v1/catalog/units/', queryParams: {'page_size': '100'}),
-        _api.get('/api/v1/catalog/stores/', queryParams: {'page_size': '100'}),
-        _api.get(
-          '/api/v1/catalog/menu-sections/',
-          queryParams: {'page_size': '100'},
-        ),
-        _api.get(
+        _api.get('/api/v1/catalog/products/options/'),
+        if (_canViewCatalog && (_canAddProduct || _canEditProducts)) _api.get(
           '/api/v1/catalog/products/',
           queryParams: {'page_size': '100', 'page': '1'},
         ),
       ]);
       if (!mounted) return;
+      final options = results.first as Map<String, dynamic>;
       setState(() {
-        _units = _extractList(results[0]);
-        _stores = _extractList(results[1]);
-        _menuSections = _extractList(results[2]);
-        _allParentCandidates = _extractList(results[3]);
-        _isLoadingSections = false;
+        _units = _extractList({'results': options['units']});
+        _stores = _extractList({'results': options['stores']});
+        _formMenuSections = _extractList({'results': options['menu_sections']});
+        _allParentCandidates = results.length > 1 ? _extractList(results[1]) : [];
         _lookupsError = null;
       });
     } catch (e) {
       if (mounted) {
         setState(() {
-          _isLoadingSections = false;
           _lookupsError = e.toString();
         });
       }
@@ -194,6 +205,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   }
 
   Future<void> _loadProducts({bool reset = true}) async {
+    if (_productFormOnly || (!_canViewCatalog && _tabController.index < 2)) return;
     _loadToken?.cancel();
     final token = ApiCancelToken();
     _loadToken = token;
@@ -243,7 +255,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
             cancelToken: token,
           );
         } catch (e) {
-          if (e is ApiException && e.statusCode == 404) {
+          if (_canViewCatalog && e is ApiException && e.statusCode == 404) {
             params['is_production'] = 'true';
             res = await _api.get(
               '/api/v1/catalog/products/',
@@ -268,7 +280,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
             cancelToken: token,
           );
         } catch (e) {
-          if (e is ApiException && e.statusCode == 404) {
+          if (_canViewCatalog && e is ApiException && e.statusCode == 404) {
             params['is_production'] = 'true';
             res = await _api.get(
               '/api/v1/catalog/products/',
@@ -338,17 +350,21 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   }
 
   Future<void> _showProductFormSheet({Map<String, dynamic>? existing}) async {
+    if (existing == null ? !_canAddProduct : !_canEditProducts) return;
     if (_units.isEmpty || _stores.isEmpty) {
       await _loadLookups();
       if (!mounted) return;
     }
-    final isSuperuser = context.read<AuthProvider>().user?.isSuperuser == true;
+    if (_lookupsError case final String error) {
+      AppFeedback.showError(context, error);
+      return;
+    }
     final parentMap = <int, Map<String, dynamic>>{};
     for (final p in _allParentCandidates) {
       final id = p['id'] as int?;
       if (id != null) parentMap[id] = p;
     }
-    for (final p in _products) {
+    for (final p in _canViewCatalog ? _products : const <Map<String, dynamic>>[]) {
       final id = p['id'] as int?;
       if (id != null) parentMap[id] = p;
     }
@@ -356,16 +372,18 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => _ProductFormSheet(
         api: _api,
-        isSuperuser: isSuperuser,
+        canEditCost: _auth.hasPermission('cost_products'),
+        canChooseParent: _canViewCatalog,
         units: _units,
         stores: _stores,
-        menuSections: _menuSections,
+        menuSections: _formMenuSections,
         parentCandidates: parentMap.values.toList(),
         existing: existing,
       ),
@@ -377,18 +395,22 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
             ? 'تم تعديل الصنف بنجاح'
             : 'تم إضافة الصنف إلى الدليل بنجاح',
       );
-      _syncOrderCatalog();
-      _loadLookups();
-      _loadProducts(reset: true);
+      if (!_productFormOnly) {
+        _syncOrderCatalog();
+        _loadLookups();
+        _loadProducts(reset: true);
+      }
     }
   }
 
   Future<void> _showProductDetailAndBomSheet(
     Map<String, dynamic> summaryItem,
   ) async {
+    if (!_canViewCatalog) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -396,7 +418,11 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
       builder: (_) => _ProductDetailBomSheet(
         api: _api,
         summaryItem: summaryItem,
-        onEditProduct: (detail) => _showProductFormSheet(existing: detail),
+        onEditProduct: _canEditProducts
+            ? (detail) => _showProductFormSheet(existing: detail)
+            : null,
+        canArchive: _auth.hasPermission('delete_products'),
+        canCalculateCost: _auth.hasPermission('cost_products'),
         onCatalogMutated: () {
           _syncOrderCatalog();
           _loadProducts(reset: true);
@@ -409,6 +435,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -446,17 +473,19 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
     }
   }
 
-  Future<void> _showBatchExportImportSheet({bool initialImport = false}) async {
+  Future<void> _showBatchExportImportSheet() async {
+    if (!_canViewCatalog) return;
     final imported = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => _BatchExportImportSheet(
         api: _api,
-        initialImport: initialImport,
+        canUpdate: _canBatchUpdate,
       ),
     );
     if (imported == true && mounted) {
@@ -467,6 +496,20 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_productFormOnly) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('صنف جديد')),
+        body: _canAddProduct
+            ? Center(
+                child: FilledButton.icon(
+                  onPressed: () => _showProductFormSheet(),
+                  icon: const Icon(Icons.add_box_rounded),
+                  label: const Text('إضافة صنف'),
+                ),
+              )
+            : const SizedBox.shrink(),
+      );
+    }
     final isSectionsTab = _tabController.index == 4;
     final showStoreFilter =
         _stores.isNotEmpty && (_tabController.index == 0 || _tabController.index == 1);
@@ -484,11 +527,12 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
           ),
         ),
         actions: [
-          IconButton(
-            tooltip: 'تصدير / تحديث جماعي',
-            icon: const Icon(Icons.import_export_rounded),
-            onPressed: () => _showBatchExportImportSheet(),
-          ),
+          if (_canViewCatalog)
+            IconButton(
+              tooltip: _canBatchUpdate ? 'تصدير أو تحديث جماعي' : 'تصدير الأصناف',
+              icon: const Icon(Icons.import_export_rounded),
+              onPressed: () => _showBatchExportImportSheet(),
+            ),
           IconButton(
             tooltip: 'تحديث',
             icon: const Icon(Icons.refresh_rounded),
@@ -497,30 +541,15 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
                 : _loadProducts(reset: true),
           ),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          labelStyle: const TextStyle(
-            fontFamily: 'Cairo',
-            fontWeight: FontWeight.bold,
-            fontSize: 13,
-          ),
-          unselectedLabelStyle: const TextStyle(
-            fontFamily: 'Cairo',
-            fontWeight: FontWeight.w500,
-            fontSize: 13,
-          ),
-          tabs: const [
-            Tab(text: 'جميع الأصناف'),
-            Tab(text: 'المواد الخام'),
-            Tab(text: 'مكونات مكتملة'),
-            Tab(text: 'مكونات غير مكتملة'),
-            Tab(text: 'أقسام المنيو'),
-          ],
-        ),
+        bottom: _tabController.bar(const [
+          Tab(text: 'الأصناف'),
+          Tab(text: 'المواد الخام'),
+          Tab(text: 'مكونات مكتملة'),
+          Tab(text: 'مكونات ناقصة'),
+          Tab(text: 'أقسام قائمة البيع'),
+        ]),
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: (isSectionsTab ? _canAddSection : _canAddProduct) ? FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         icon: Icon(isSectionsTab ? Icons.category_rounded : Icons.add_box_rounded),
@@ -538,7 +567,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
             _showProductFormSheet();
           }
         },
-      ),
+      ) : null,
       body: isSectionsTab
           ? _buildMenuSectionsTab()
           : Column(
@@ -684,7 +713,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
                                       'جرّب تغيير البحث أو إضافة صنف جديد',
                                   icon: Icons.inventory_2_outlined,
                                   actionLabel: 'إضافة صنف جديد',
-                                  onAction: () => _showProductFormSheet(),
+                                  onAction: _canAddProduct ? () => _showProductFormSheet() : null,
                                 )
                               : RefreshIndicator(
                                   onRefresh: () => _loadProducts(reset: true),
@@ -744,7 +773,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
 
     return InkWell(
       borderRadius: BorderRadius.circular(18),
-      onTap: () => _showProductDetailAndBomSheet(p),
+      onTap: _canViewCatalog ? () => _showProductDetailAndBomSheet(p) : null,
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -846,7 +875,7 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
         title: 'لا توجد أقسام منيو مسجلة',
         icon: Icons.category_outlined,
         actionLabel: 'إضافة قسم جديد',
-        onAction: () => _showMenuSectionFormSheet(),
+        onAction: _canAddSection ? () => _showMenuSectionFormSheet() : null,
       );
     }
     return RefreshIndicator(
@@ -949,7 +978,8 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
 
 class _ProductFormSheet extends StatefulWidget {
   final ApiClient api;
-  final bool isSuperuser;
+  final bool canEditCost;
+  final bool canChooseParent;
   final List<Map<String, dynamic>> units;
   final List<Map<String, dynamic>> stores;
   final List<Map<String, dynamic>> menuSections;
@@ -958,7 +988,8 @@ class _ProductFormSheet extends StatefulWidget {
 
   const _ProductFormSheet({
     required this.api,
-    required this.isSuperuser,
+    required this.canEditCost,
+    required this.canChooseParent,
     required this.units,
     required this.stores,
     required this.menuSections,
@@ -1001,8 +1032,7 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
   bool _isSubmitting = false;
   String? _formError;
 
-  bool get _canEditCost =>
-      widget.isSuperuser || widget.existing?['cost'] != null;
+  bool get _canEditCost => widget.canEditCost;
 
   @override
   void initState() {
@@ -1431,7 +1461,7 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
                       (v) => setState(() => _isExchange = v)),
                   _flagChip('صنف رئيسي (Parent)', _isParent,
                       (v) => setState(() => _isParent = v)),
-                  _flagChip('صنف محوّل/تابع', _isTransformer,
+                  if (widget.canChooseParent) _flagChip('صنف محوّل/تابع', _isTransformer,
                       (v) => setState(() => _isTransformer = v)),
                 ],
               ),
@@ -1526,13 +1556,17 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
 class _ProductDetailBomSheet extends StatefulWidget {
   final ApiClient api;
   final Map<String, dynamic> summaryItem;
-  final ValueChanged<Map<String, dynamic>> onEditProduct;
+  final ValueChanged<Map<String, dynamic>>? onEditProduct;
+  final bool canArchive;
+  final bool canCalculateCost;
   final VoidCallback onCatalogMutated;
 
   const _ProductDetailBomSheet({
     required this.api,
     required this.summaryItem,
     required this.onEditProduct,
+    required this.canArchive,
+    required this.canCalculateCost,
     required this.onCatalogMutated,
   });
 
@@ -1612,21 +1646,21 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
   }
 
   Future<void> _archiveOrRestore() async {
-    final isVisible = _detail['is_visible'] != false;
+    final isArchived = _detail['is_archived'] == true;
     final confirmed = await AppConfirmDialog.show(
       context,
-      title: !isVisible ? 'استعادة الصنف' : 'أرشفة الصنف',
-      message: !isVisible
+      title: isArchived ? 'استعادة الصنف' : 'أرشفة الصنف',
+      message: isArchived
           ? 'هل تريد استعادة "${_detail['name']}" وإظهاره في القوائم؟'
           : 'هل تريد أرشفة "${_detail['name']}" وإخفاءه من القوائم؟',
-      confirmLabel: !isVisible ? 'استعادة وإظهار' : 'أرشفة',
-      isDestructive: isVisible,
+      confirmLabel: isArchived ? 'استعادة وإظهار' : 'أرشفة',
+      isDestructive: !isArchived,
     );
     if (!confirmed || !mounted) return;
 
     setState(() => _busyAction = true);
     try {
-      if (!isVisible) {
+      if (isArchived) {
         await widget.api.post(
           '/api/v1/catalog/products/$_productId/restore/',
           body: {'make_visible': true},
@@ -1638,7 +1672,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
       setState(() => _busyAction = false);
       AppFeedback.showSuccess(
         context,
-        !isVisible ? 'تمت استعادة الصنف وإظهاره' : 'تمت أرشفة الصنف',
+        isArchived ? 'تمت استعادة الصنف وإظهاره' : 'تمت أرشفة الصنف',
       );
       Navigator.pop(context);
       widget.onCatalogMutated();
@@ -1736,20 +1770,26 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            k,
-            style: const TextStyle(
-              fontFamily: 'Cairo',
-              fontSize: 12.5,
-              color: AppColors.textSecondary,
+          Expanded(
+            child: Text(
+              k,
+              style: const TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 12.5,
+                color: AppColors.textSecondary,
+              ),
             ),
           ),
-          Text(
-            v,
-            style: const TextStyle(
-              fontFamily: 'Cairo',
-              fontSize: 13.5,
-              fontWeight: FontWeight.bold,
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              v,
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 13.5,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
         ],
@@ -1760,6 +1800,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
   @override
   Widget build(BuildContext context) {
     final isVisible = _detail['is_visible'] != false;
+    final isArchived = _detail['is_archived'] == true;
     return DraggableScrollableSheet(
       initialChildSize: 0.78,
       maxChildSize: 0.94,
@@ -1808,7 +1849,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                     ],
                   ),
                 ),
-                IconButton(
+                if (widget.onEditProduct != null) IconButton(
                   tooltip: 'تعديل الصنف',
                   icon: const Icon(Icons.edit_outlined, color: AppColors.info),
                   onPressed: _busyAction
@@ -1816,7 +1857,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                       : () {
                           final currentDetail = _detail;
                           Navigator.pop(context);
-                          widget.onEditProduct(currentDetail);
+                          widget.onEditProduct?.call(currentDetail);
                         },
                 ),
               ],
@@ -1899,7 +1940,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                             spacing: 8,
                             runSpacing: 8,
                             children: [
-                              OutlinedButton.icon(
+                              if (!isArchived && widget.onEditProduct != null) OutlinedButton.icon(
                                 icon: Icon(
                                   isVisible
                                       ? Icons.visibility_off_outlined
@@ -1913,26 +1954,26 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                                 onPressed:
                                     _busyAction ? null : _toggleVisibility,
                               ),
-                              OutlinedButton.icon(
+                              if (isArchived ? widget.onEditProduct != null : widget.canArchive) OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: !isVisible
+                                  foregroundColor: isArchived
                                       ? AppColors.success
                                       : AppColors.error,
                                 ),
                                 icon: Icon(
-                                  !isVisible
+                                  isArchived
                                       ? Icons.restore_from_trash_outlined
                                       : Icons.archive_outlined,
                                   size: 18,
                                 ),
                                 label: Text(
-                                  !isVisible ? 'استعادة وإظهار' : 'أرشفة الصنف',
+                                  isArchived ? 'استعادة وإظهار' : 'أرشفة الصنف',
                                   style: const TextStyle(fontFamily: 'Cairo'),
                                 ),
                                 onPressed:
                                     _busyAction ? null : _archiveOrRestore,
                               ),
-                              FilledButton.tonalIcon(
+                              if (widget.canCalculateCost) FilledButton.tonalIcon(
                                 icon: const Icon(
                                   Icons.calculate_outlined,
                                   size: 18,
@@ -1950,15 +1991,17 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text(
-                                'مكونات الوصفة (BOM Components):',
-                                style: TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 15,
+                              const Expanded(
+                                child: Text(
+                                  'مكونات الوصفة',
+                                  style: TextStyle(
+                                    fontFamily: 'Cairo',
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
                                 ),
                               ),
-                              FilledButton.icon(
+                              if (widget.onEditProduct != null) FilledButton.icon(
                                 style: FilledButton.styleFrom(
                                   backgroundColor: AppColors.primary,
                                 ),
@@ -2032,7 +2075,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                                         ],
                                       ),
                                     ),
-                                    IconButton(
+                                    if (widget.onEditProduct != null) IconButton(
                                       tooltip: 'تعديل الكمية',
                                       constraints: const BoxConstraints(
                                         minWidth: 40,
@@ -2047,7 +2090,7 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                                         existingComponent: comp,
                                       ),
                                     ),
-                                    IconButton(
+                                    if (widget.onEditProduct != null) IconButton(
                                       tooltip: 'حذف المكوّن',
                                       constraints: const BoxConstraints(
                                         minWidth: 40,
@@ -2505,11 +2548,11 @@ class _MenuSectionFormSheetState extends State<_MenuSectionFormSheet> {
 
 class _BatchExportImportSheet extends StatefulWidget {
   final ApiClient api;
-  final bool initialImport;
+  final bool canUpdate;
 
   const _BatchExportImportSheet({
     required this.api,
-    this.initialImport = false,
+    required this.canUpdate,
   });
 
   @override
@@ -2720,10 +2763,10 @@ class _BatchExportImportSheetState extends State<_BatchExportImportSheet> {
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
             child: Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'تصدير وتحديث الأصناف الجماعي (Batch)',
-                    style: TextStyle(
+                    widget.canUpdate ? 'تصدير وتحديث الأصناف' : 'تصدير الأصناف',
+                    style: const TextStyle(
                       fontFamily: 'Cairo',
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -2756,7 +2799,7 @@ class _BatchExportImportSheetState extends State<_BatchExportImportSheet> {
                   ),
                   onPressed: _rows.isEmpty || _loading ? null : _copyCsv,
                 ),
-                FilledButton.icon(
+                if (widget.canUpdate) FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: AppColors.primary,
                   ),
@@ -2854,8 +2897,8 @@ class _BatchExportImportSheetState extends State<_BatchExportImportSheet> {
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 8),
-                                    Row(
+                                    if (widget.canUpdate) const SizedBox(height: 8),
+                                    if (widget.canUpdate) Row(
                                       children: [
                                         Expanded(
                                           child: DropdownButtonFormField<String>(

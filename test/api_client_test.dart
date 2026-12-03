@@ -20,6 +20,26 @@ void main() {
   );
 
   group('ApiClient', () {
+    test('Requires HTTPS and declines redirects in the Play configuration', () async {
+      var requests = 0;
+      final client = ApiClient(requireHttps: true, client: MockClient((request) async {
+        requests++;
+        expect(request.url.scheme, 'https');
+        expect(request.followRedirects, isFalse);
+        return jsonResponse({'ok': true}, 200);
+      }));
+
+      expect(() => client.setBaseUrl('http://erp.example.com'), throwsA(isA<ApiException>()));
+      expect(await client.pingServer('http://erp.example.com'), isFalse);
+      expect(requests, 0);
+
+      client.setBaseUrl('erp.example.com/');
+      expect(client.baseUrl, 'https://erp.example.com');
+      expect(await client.pingServer('erp.example.com'), isTrue);
+      expect(await client.get('/api/v1/bootstrap/'), {'ok': true});
+      expect(requests, 2);
+    });
+
     test('sends authenticated requests, repeated filters, and idempotency keys', () async {
       late http.Request captured;
       final client = ApiClient(client: MockClient((request) async {

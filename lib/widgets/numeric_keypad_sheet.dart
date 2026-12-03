@@ -51,6 +51,7 @@ class AppNumericKeypadSheet extends StatefulWidget {
     return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (_) => AppNumericKeypadSheet(
         title: title,

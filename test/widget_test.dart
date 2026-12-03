@@ -72,7 +72,7 @@ void main() {
 
     test('OrderProvider fast cart operations test', () {
       final api = ApiClient();
-      final provider = OrderProvider(api);
+      final provider = OrderProvider(api, canBrowseCatalog: true, canSeeOrderHistory: true);
 
       final product = ProductModel(
         id: 1,

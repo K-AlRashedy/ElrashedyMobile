@@ -1068,6 +1068,7 @@ class _UserPermissionsFormScreenState extends State<UserPermissionsFormScreen> {
     final chosen = await showModalBottomSheet<int?>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => StatefulBuilder(
@@ -1190,6 +1191,7 @@ class _UserPermissionsFormScreenState extends State<UserPermissionsFormScreen> {
     final result = await showModalBottomSheet<Set<int>>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => StatefulBuilder(

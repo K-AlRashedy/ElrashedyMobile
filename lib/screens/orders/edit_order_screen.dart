@@ -87,7 +87,8 @@ class _EditOrderScreenState extends State<EditOrderScreen> {
       _items
         ..clear()
         ..addAll(loaded);
-      await context.read<OrderProvider>().loadCatalog(refresh: true);
+      final provider = context.read<OrderProvider>();
+      if (provider.canBrowseCatalog) await provider.loadCatalog(refresh: true);
     } catch (error) {
       if (mounted) _error = error.toString();
     } finally {
@@ -121,10 +122,11 @@ class _EditOrderScreenState extends State<EditOrderScreen> {
 
   Future<void> _showProductPicker() async {
     final provider = context.read<OrderProvider>();
-    final searchController = TextEditingController();
+    provider.clearSearch();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (sheetContext) {
@@ -143,7 +145,6 @@ class _EditOrderScreenState extends State<EditOrderScreen> {
                     Padding(
                       padding: const EdgeInsets.all(16),
                       child: TextField(
-                        controller: searchController,
                         decoration: const InputDecoration(
                           hintText: 'ابحث عن صنف لإضافته...',
                           prefixIcon: Icon(Icons.search_rounded, color: AppColors.primary),
@@ -157,7 +158,9 @@ class _EditOrderScreenState extends State<EditOrderScreen> {
                           : value.errorMessage != null && products.isEmpty
                               ? AppErrorView(message: value.errorMessage!, onRetry: () => provider.loadCatalog(refresh: true))
                               : products.isEmpty
-                                  ? const AppEmptyView(message: 'لا توجد أصناف مطابقة.')
+                                  ? AppEmptyView(message: !value.canBrowseCatalog && value.searchQuery.trim().runes.length < 2
+                                      ? 'اكتب حرفين على الأقل للبحث عن صنف'
+                                      : 'لا توجد أصناف مطابقة.')
                                   : NotificationListener<ScrollNotification>(
                                       onNotification: (info) {
                                         if (info.metrics.extentAfter < 250 && value.catalogHasNext && !value.isLoadingMoreCatalog) {
@@ -199,7 +202,6 @@ class _EditOrderScreenState extends State<EditOrderScreen> {
       },
     );
     provider.clearSearch();
-    searchController.dispose();
   }
 
   Future<void> _save() async {

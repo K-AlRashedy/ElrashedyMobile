@@ -97,6 +97,7 @@ class _OrderCollectionScreenState extends State<OrderCollectionScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       builder: (ctx) => DraggableScrollableSheet(
         expand: false,

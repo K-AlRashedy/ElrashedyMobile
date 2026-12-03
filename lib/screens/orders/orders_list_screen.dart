@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/colors.dart';
+import '../../providers/auth_provider.dart';
 import '../../core/network/api_client.dart';
 import '../../core/pagination.dart';
 import '../../models/order_model.dart';
@@ -113,7 +114,7 @@ class _OrdersListScreenState extends State<OrdersListScreen> {
           ),
         ],
       ),
-      floatingActionButton: isIncoming
+      floatingActionButton: isIncoming || !context.watch<AuthProvider>().allows('addorder')
           ? null
           : FloatingActionButton.extended(
               backgroundColor: AppColors.primary,

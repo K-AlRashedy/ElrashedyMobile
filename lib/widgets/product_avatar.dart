@@ -25,6 +25,7 @@ class ProductAvatar extends StatelessWidget {
           : Image.network(
               image,
               fit: BoxFit.cover,
+              cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
               errorBuilder: (_, __, ___) => Icon(
                 Icons.inventory_2_outlined,
                 size: size * 0.52,
