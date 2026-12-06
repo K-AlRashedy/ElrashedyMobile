@@ -7,7 +7,7 @@ class AppConfig {
 
   static const String appName = 'الرشيدي OS';
   static const String englishAppName = 'ElRashedy OS';
-  static const String version = '1.4.1';
+  static const String version = '1.5.0';
   static const String androidPackageId = 'com.elrashedy.elrashedyos';
   static const String privacyEmail = 'kamelmalrashedy@gmail.com';
   static const String playStoreUrl =

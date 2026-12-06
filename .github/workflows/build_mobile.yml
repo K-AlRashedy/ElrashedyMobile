@@ -95,9 +95,10 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > android/app/alrashedy-release.keystore
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > android/app/alrashedy-release.keystore
             cat <<EOF > android/key.properties
           storePassword=$KEYSTORE_PASS
           keyPassword=$KEY_PASS
@@ -108,6 +109,11 @@ jobs:
           else
             echo "has_signing=false" >> "$GITHUB_OUTPUT"
             echo "⚠️ Release signing secrets are not configured; building with debug signing fallback."
+          fi
+          if [ -n "$PLAY_JSON" ]; then
+            echo "has_play_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_play_key=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Release App Bundle (AAB)
@@ -142,7 +148,7 @@ jobs:
         if: |
           (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') &&
           steps.signing.outputs.has_signing == 'true' &&
-          secrets.PLAY_SERVICE_ACCOUNT_JSON != ''
+          steps.signing.outputs.has_play_key == 'true'
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -155,7 +161,7 @@ jobs:
       - name: Google Play Deployment Notice (when secrets missing)
         if: |
           (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') &&
-          (steps.signing.outputs.has_signing != 'true' || secrets.PLAY_SERVICE_ACCOUNT_JSON == '')
+          (steps.signing.outputs.has_signing != 'true' || steps.signing.outputs.has_play_key != 'true')
         run: |
           echo "::notice title=Google Play Auto-Deploy Waiting for Secrets::Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, and PLAY_SERVICE_ACCOUNT_JSON to repository secrets to enable automatic Google Play releases."
 
@@ -245,8 +251,9 @@ jobs:
           body: |
             ### 📱 التحديث الأحدث لتطبيق الرشيدي ERP (v${{ steps.version.outputs.name }} • Build ${{ steps.version.outputs.code }})
             - بناء آلي لكل من **Android (AAB + APK)** و **iOS (IPA)** مع النشر الآلي على Google Play عند توفر مفاتيح التوقيع والحساب الخدمي.
-            - إتاحة تقفيل وتعديل الورديات كاملة: **سلف الموظفين**، **سدادات الموردين**، و**مصاريف التشغيل على مستويين**.
-            - بحث فوري بالاسم والملاحظات والفرع وتصفية سلف اليوم / أمس / هذا الشهر في تبويب السلف.
+            - إضافة **عهد الموظفين الدوارة** (صرف العهدة وتسويتها كمصاريف أو سدادات موردين أو رد نقدي).
+            - إضافة **حسابات الإدارة العليا** وتجميع **ضيافة نقاط البيع (POS)** تلقائياً لكل شريك، مع عزل بيانات أصحاب المال عن تقارير شؤون العاملين والرواتب.
+            - ربط شاشة الإعدادات بصفحة التطبيق الرسمية على **Google Play**.
           files: |
             dist-android/*.apk
             dist-android/*.aab
