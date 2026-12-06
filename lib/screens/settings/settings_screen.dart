@@ -309,6 +309,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       runSpacing: 8,
                       children: [
                         OutlinedButton.icon(
+                          icon: const Icon(Icons.shop_rounded, size: 18),
+                          label: const Text(
+                            'Google Play (أندرويد)',
+                            style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                          ),
+                          onPressed: () => _openDownloadPath(
+                            auth.serverUrl,
+                            AppConfig.playStoreUrl,
+                          ),
+                        ),
+                        OutlinedButton.icon(
                           icon:
                               const Icon(Icons.phone_iphone_rounded, size: 18),
                           label: const Text(

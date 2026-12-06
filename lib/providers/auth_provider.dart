@@ -37,6 +37,7 @@ class AuthProvider extends ChangeNotifier {
   bool allowsAny(Iterable<String> destinations) => destinations.any(allows);
   bool hasPermission(String codename) =>
       _user?.isSuperuser == true || _permissions.contains('factory.$codename');
+  bool get isOwner => _user?.isOwner == true || _user?.isSuperuser == true;
   List<BranchModel> get userBranches => _userBranches;
   List<BranchModel> get allBranches => _allBranches.isNotEmpty ? _allBranches : _userBranches;
   bool get isAuthenticated => _token != null && _user != null;
@@ -125,6 +126,9 @@ class AuthProvider extends ChangeNotifier {
     _navGroups = filterMobileNavGroups(
       groups,
       canOpen: (item) {
+        if (item.url == 'executive_accounts' && !isOwner) {
+          return false;
+        }
         final permission = protectedDestinations[item.url];
         return (permission == null || hasPermission(permission)) &&
             (item.url != 'upload' || hasPermission('view_products')) &&

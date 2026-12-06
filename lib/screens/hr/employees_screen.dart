@@ -141,7 +141,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     final auth = context.read<AuthProvider>();
     final branches =
         auth.userBranches.isNotEmpty ? auth.userBranches : auth.allBranches;
-    final isSuperuser = auth.user?.isSuperuser == true;
+    final isSuperuser = auth.isOwner;
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
@@ -412,13 +412,27 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Text(
-                                              emp['name']?.toString() ?? '',
-                                              style: const TextStyle(
-                                                fontFamily: 'Cairo',
-                                                fontSize: 15,
-                                                fontWeight: FontWeight.bold,
-                                              ),
+                                            Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    emp['name']?.toString() ?? '',
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontFamily: 'Cairo',
+                                                      fontSize: 15,
+                                                      fontWeight: FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (emp['is_owner'] == true) ...[
+                                                  const SizedBox(width: 6),
+                                                  const AppStatusBadge(
+                                                    label: 'إدارة عليا',
+                                                    color: AppColors.warning,
+                                                  ),
+                                                ],
+                                              ],
                                             ),
                                             Text(
                                               '${emp['job_title'] ?? 'موظف'} • ${emp['branch_name'] ?? ''}',
@@ -1056,8 +1070,12 @@ class _EmployeeFormSheetState extends State<_EmployeeFormSheet> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text(
-                    'شريك / مالك (Owner)',
+                    'عضو إدارة عليا (من أصحاب المال)',
                     style: TextStyle(fontFamily: 'Cairo', fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'يُستبعد تلقائياً من الرواتب والحضور ويُخفى عن غير الإدارة العليا',
+                    style: TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary),
                   ),
                   value: _isOwner,
                   onChanged: (val) => setState(() => _isOwner = val),

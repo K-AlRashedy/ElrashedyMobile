@@ -3,6 +3,7 @@ class UserModel {
   final String username;
   final String displayName;
   final bool isSuperuser;
+  final bool isOwner;
   final int? employeeId;
   final int? branchId;
   final String branchName;
@@ -14,17 +15,20 @@ class UserModel {
     required this.username,
     required this.displayName,
     required this.isSuperuser,
+    this.isOwner = false,
     this.employeeId,
     this.branchId,
     required this.branchName,
   });
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
+    final isSuper = json['is_superuser'] as bool? ?? false;
     return UserModel(
       id: json['id'] as int? ?? 0,
       username: json['username'] as String? ?? '',
       displayName: json['display_name'] as String? ?? json['username'] as String? ?? '',
-      isSuperuser: json['is_superuser'] as bool? ?? false,
+      isSuperuser: isSuper,
+      isOwner: isSuper || (json['is_owner'] as bool? ?? false),
       employeeId: json['employee_id'] as int?,
       branchId: json['branch_id'] as int?,
       branchName: json['branch_name'] as String? ?? 'المركز الرئيسي',
@@ -37,6 +41,7 @@ class UserModel {
       'username': username,
       'display_name': displayName,
       'is_superuser': isSuperuser,
+      'is_owner': isOwner,
       'employee_id': employeeId,
       'branch_id': branchId,
       'branch_name': branchName,

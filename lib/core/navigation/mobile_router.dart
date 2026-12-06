@@ -136,8 +136,12 @@ class MobileRouter {
       case 'direct_advances':
       case 'advances_report':
         return const SafeScreen(initialTab: 1);
+      case 'employee_custody':
+        return const SafeScreen(initialTab: 2);
+      case 'executive_accounts':
+        return const SafeScreen(initialTab: 3);
       case 'set_safe_balances':
-        return const SafeScreen(initialTab: 2, initialAction: 'set_balances');
+        return const SafeScreen(initialTab: 4, initialAction: 'set_balances');
       case 'safe_daily_report':
         return _ErpWebReport(
           title: item.title,

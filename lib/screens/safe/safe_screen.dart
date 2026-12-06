@@ -9,6 +9,8 @@ import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
 import '../../widgets/async_views.dart';
 import '../../widgets/numeric_keypad_sheet.dart';
+import 'custody_tab.dart';
+import 'executive_accounts_tab.dart';
 
 class SafeScreen extends StatefulWidget {
   final int initialTab;
@@ -31,7 +33,10 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
   List<Map<String, dynamic>> _optAccounts = [];
   List<Map<String, dynamic>> _optSuppliers = [];
   List<Map<String, dynamic>> _optEmployees = [];
+  List<Map<String, dynamic>> _optExecutives = [];
   String _operationalDate = '';
+  final GlobalKey<CustodyTabState> _custodyTabKey = GlobalKey<CustodyTabState>();
+  final GlobalKey<ExecutiveAccountsTabState> _execTabKey = GlobalKey<ExecutiveAccountsTabState>();
 
   List<Map<String, dynamic>> _shiftsList = [];
   bool _isLoadingShifts = true;
@@ -70,27 +75,31 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
       return;
     }
     _tabController = ModuleTabs(context, this, widget.initialTab, const [
-        ['safe_pending_transactions'],
-        ['direct_advances'],
-        ['set_safe_balances'],
+      ['safe_pending_transactions'],
+      ['direct_advances'],
+      ['employee_custody'],
+      ['executive_accounts'],
+      ['set_safe_balances'],
     ]);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) {
         if (_tabController.index == 0) _loadShifts();
         if (_tabController.index == 1) _loadAdvances();
-        if (_tabController.index == 2) _loadBalances();
+        if (_tabController.index == 2) _custodyTabKey.currentState?.reload();
+        if (_tabController.index == 3) _execTabKey.currentState?.reload();
+        if (_tabController.index == 4) _loadBalances();
         setState(() {});
       }
     });
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      if (_tabController.index != 2) await _loadOptions();
+      if (_tabController.index != 3 && _tabController.index != 4) await _loadOptions();
       if (!mounted) return;
       await Future.wait([
         if (_tabController.index == 0) _loadShifts(),
         if (_tabController.index == 1) _loadAdvances(),
-        if (_tabController.index == 2) _loadBalances(),
+        if (_tabController.index == 4) _loadBalances(),
       ]);
       if (!mounted) return;
       if (widget.initialAction == 'add_advance') {
@@ -191,7 +200,12 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
   }
 
   Future<void> _loadOptions() async {
-    if (!_canCloseShift && !_canReviewShift && !_auth.allows('add_direct_advance')) return;
+    if (!_canCloseShift &&
+        !_canReviewShift &&
+        !_auth.allows('add_direct_advance') &&
+        !_auth.allows('employee_custody')) {
+      return;
+    }
     try {
       final res = await _api.get('/api/v1/treasury/options/');
       if (res is Map<String, dynamic> && mounted) {
@@ -202,6 +216,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           _optAccounts = _mapList(res['accounts']);
           _optSuppliers = _mapList(res['suppliers']);
           _optEmployees = _mapList(res['employees']);
+          _optExecutives = _mapList(res['executives']);
           _operationalDate = res['operational_date']?.toString() ?? '';
         });
       }
@@ -358,6 +373,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           final expenses = _mapList(d?['expenses']);
           final supplierPayments = _mapList(d?['supplier_payments']);
           final advances = _mapList(d?['employee_advances']);
+          final execTransfers = _mapList(d?['executive_transfers']);
 
           return Container(
             constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.90),
@@ -520,6 +536,40 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                                         : null,
                                   )),
                             ],
+                            if (execTransfers.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Text('تحويلات للإدارة العليا (${execTransfers.length}):', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                              ...execTransfers.map((tr) => ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text('${tr['owner']?['name'] ?? ''} — ${tr['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                                    subtitle: (tr['notes']?.toString() ?? '').isNotEmpty
+                                        ? Text('${tr['notes']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11))
+                                        : null,
+                                    trailing: _canReviewShift && !isDone
+                                        ? TextButton(
+                                            onPressed: () async {
+                                              final ok = await AppConfirmDialog.show(
+                                                ctx,
+                                                title: 'إلغاء التحويل؟',
+                                                message: 'سيتم حذف التحويل من الوردية ورد المبلغ للنقدية.',
+                                                confirmLabel: 'إلغاء',
+                                                isDestructive: true,
+                                              );
+                                              if (!ok) return;
+                                              try {
+                                                await _api.post('/api/v1/treasury/shift-executive-transfers/${tr['id']}/cancel/', body: const {});
+                                                await reload();
+                                                _loadShifts();
+                                              } catch (e) {
+                                                if (ctx.mounted) AppFeedback.showError(ctx, e.toString());
+                                              }
+                                            },
+                                            child: const Text('إلغاء', style: TextStyle(fontFamily: 'Cairo', color: AppColors.error, fontSize: 12)),
+                                          )
+                                        : null,
+                                  )),
+                            ],
                             if (_canReviewShift && !isDone) ...[
                               const SizedBox(height: 16),
                               Row(
@@ -650,6 +700,18 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           };
         }),
     ];
+    final childExecutives = <Map<String, dynamic>>[
+      if (isEdit)
+        ..._mapList(existing['executive_transfers']).map((t) {
+          final owner = t['owner'] as Map<String, dynamic>?;
+          return {
+            'owner_id': owner?['id'] ?? t['owner_id'],
+            'owner_name': owner?['name'] ?? t['owner_name'] ?? 'إدارة عليا',
+            'amount': t['amount'].toString(),
+            'notes': t['notes'] ?? '',
+          };
+        }),
+    ];
 
     bool submitting = false;
     String? formError;
@@ -668,6 +730,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           final childExpSum = childExpenses.fold<double>(0, (s, e) => s + (double.tryParse(e['amount'].toString()) ?? 0));
           final childSupSum = childSuppliers.fold<double>(0, (s, e) => s + (double.tryParse(e['amount'].toString()) ?? 0));
           final childAdvSum = childAdvances.fold<double>(0, (s, e) => s + (double.tryParse(e['amount'].toString()) ?? 0));
+          final childExecSum = childExecutives.fold<double>(0, (s, e) => s + (double.tryParse(e['amount'].toString()) ?? 0));
           final computedReal = numOf(cashCtrl) +
               numOf(instaCtrl) +
               numOf(vodafoneCtrl) +
@@ -676,7 +739,8 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
               numOf(deliveryCommCtrl) +
               childExpSum +
               childSupSum +
-              childAdvSum;
+              childAdvSum +
+              childExecSum;
           final sysTotal = numOf(totalSystemCtrl);
           final hasDeficit = computedReal + 0.001 < sysTotal;
 
@@ -1021,6 +1085,62 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                         ),
                       );
                     }),
+                    if (_optExecutives.isNotEmpty || childExecutives.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text('تحويلات للإدارة العليا (${childExecutives.length})', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13)),
+                          ),
+                          if (_optExecutives.isNotEmpty)
+                            TextButton.icon(
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              label: const Text('إضافة تحويل', style: TextStyle(fontFamily: 'Cairo', fontSize: 12)),
+                              onPressed: () async {
+                                final result = await showDialog<Map<String, dynamic>>(
+                                  context: ctx,
+                                  builder: (_) => _ShiftItemDialog(
+                                    dialogTitle: 'تحويل للإدارة العليا ضمن الوردية',
+                                    pickerTitle: 'اختر الحساب',
+                                    fieldLabel: 'الاسم *',
+                                    placeholder: 'اختر الاسم...',
+                                    amountLabel: 'المبلغ المحول *',
+                                    notesLabel: 'بيان / ملاحظات',
+                                    quickAddValues: const [500, 1000, 2000, 5000],
+                                    items: _optExecutives,
+                                    labelOf: (o) => '${o['name'] ?? ''}',
+                                    pickOption: _pickSearchableOption,
+                                  ),
+                                );
+                                if (result != null) {
+                                  final ownerId = result['item_id'] as int;
+                                  final ownerName = _optExecutives.firstWhere((o) => o['id'] == ownerId)['name'];
+                                  setSheetState(() {
+                                    childExecutives.add({
+                                      'owner_id': ownerId,
+                                      'owner_name': ownerName,
+                                      'amount': result['amount'],
+                                      'notes': result['notes'],
+                                    });
+                                  });
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                      ...childExecutives.asMap().entries.map((entry) => ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('${entry.value['owner_name']} — ${entry.value['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontSize: 12.5, fontWeight: FontWeight.bold)),
+                            subtitle: (entry.value['notes']?.toString() ?? '').isNotEmpty
+                                ? Text('${entry.value['notes']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11))
+                                : null,
+                            trailing: IconButton(
+                              icon: const Icon(Icons.remove_circle_outline, color: AppColors.error, size: 19),
+                              onPressed: () => setSheetState(() => childExecutives.removeAt(entry.key)),
+                            ),
+                          )),
+                    ],
                     const SizedBox(height: 10),
                     TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'ملاحظات التوريد', isDense: true)),
                     const SizedBox(height: 12),
@@ -1086,6 +1206,13 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                                           'employee_id': a['employee_id'],
                                           'amount': a['amount'],
                                           'notes': a['notes'] ?? '',
+                                        })
+                                    .toList(),
+                                'executive_transfers': childExecutives
+                                    .map((t) => {
+                                          'owner_id': t['owner_id'],
+                                          'amount': t['amount'],
+                                          'notes': t['notes'] ?? '',
                                         })
                                     .toList(),
                               };
@@ -1400,10 +1527,12 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text('الخزينة والورديات والسلف'),
+        title: const Text('الخزينة والعهد والورديات'),
         bottom: _tabController.bar(const [
           Tab(text: 'الورديات'),
           Tab(text: 'سلف الموظفين'),
+          Tab(text: 'عهد الموظفين'),
+          Tab(text: 'الإدارة العليا'),
           Tab(text: 'أرصدة الخزائن'),
         ]),
         actions: [
@@ -1413,38 +1542,68 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
             onPressed: () {
               if (_tabController.index == 0) _loadShifts();
               if (_tabController.index == 1) _loadAdvances();
-              if (_tabController.index == 2) _loadBalances();
+              if (_tabController.index == 2) _custodyTabKey.currentState?.reload();
+              if (_tabController.index == 3) _execTabKey.currentState?.reload();
+              if (_tabController.index == 4) _loadBalances();
             },
           ),
         ],
       ),
-      floatingActionButton: _tabController.index != 0 || _canCloseShift ? FloatingActionButton.extended(
-        backgroundColor: AppColors.primary,
-        foregroundColor: Colors.white,
-        icon: Icon(
-          _tabController.index == 0
-              ? Icons.add_card_rounded
-              : _tabController.index == 1
-                  ? Icons.money_off_rounded
-                  : Icons.tune_rounded,
-        ),
-        label: Text(
-          _tabController.index == 0
-              ? 'تسجيل توريد وردية'
-              : _tabController.index == 1
-                  ? 'صرف سلفة موظف'
-                  : 'ضبط أرصدة الخزائن',
-          style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold),
-        ),
-        onPressed: () {
-          if (_tabController.index == 0) _showCashInFormSheet();
-          if (_tabController.index == 1) _showAdvanceFormSheet();
-          if (_tabController.index == 2) _showSetBalancesSheet();
-        },
-      ) : null,
+      floatingActionButton: _tabController.index != 0 || _canCloseShift
+          ? FloatingActionButton.extended(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+              icon: Icon(
+                _tabController.index == 0
+                    ? Icons.add_card_rounded
+                    : _tabController.index == 1
+                        ? Icons.money_off_rounded
+                        : _tabController.index == 2
+                            ? Icons.account_balance_wallet_rounded
+                            : _tabController.index == 3
+                                ? Icons.workspace_premium_rounded
+                                : Icons.tune_rounded,
+              ),
+              label: Text(
+                _tabController.index == 0
+                    ? 'تسجيل توريد وردية'
+                    : _tabController.index == 1
+                        ? 'صرف سلفة موظف'
+                        : _tabController.index == 2
+                            ? 'صرف عهدة موظف'
+                            : _tabController.index == 3
+                                ? 'تسجيل حركة إدارة عليا'
+                                : 'ضبط أرصدة الخزائن',
+                style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold),
+              ),
+              onPressed: () {
+                if (_tabController.index == 0) _showCashInFormSheet();
+                if (_tabController.index == 1) _showAdvanceFormSheet();
+                if (_tabController.index == 2) _custodyTabKey.currentState?.openIssueSheet();
+                if (_tabController.index == 3) _execTabKey.currentState?.openCreateSheet();
+                if (_tabController.index == 4) _showSetBalancesSheet();
+              },
+            )
+          : null,
       body: _tabController.view([
         _canViewShifts ? _buildShiftsTab() : const SizedBox.shrink(),
         _buildAdvancesTab(),
+        CustodyTab(
+          key: _custodyTabKey,
+          api: _api,
+          employees: _optEmployees,
+          accounts: _optAccounts,
+          suppliers: _optSuppliers,
+          branches: _optAllBranches.isNotEmpty ? _optAllBranches : _optBranches,
+          pickOption: _pickSearchableOption,
+          onEnsureOptions: _loadOptions,
+          onSafeChanged: _loadBalances,
+        ),
+        ExecutiveAccountsTab(
+          key: _execTabKey,
+          api: _api,
+          onSafeChanged: _loadBalances,
+        ),
         _buildBalancesTab(),
       ]),
     );

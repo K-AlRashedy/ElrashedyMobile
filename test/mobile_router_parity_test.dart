@@ -22,6 +22,8 @@ void main() {
       'safe_daily_report',
       'add_cashin',
       'direct_advances',
+      'employee_custody',
+      'executive_accounts',
       'supplier_receipts',
       'set_safe_balances',
       // Orders
@@ -130,6 +132,14 @@ void main() {
       );
       expect(
         MobileRouter.resolveScreen(NavItemModel(title: 'الورديات المعلقة', icon: 'fa-clipboard-check', url: 'safe_pending_transactions')),
+        isA<SafeScreen>(),
+      );
+      expect(
+        MobileRouter.resolveScreen(NavItemModel(title: 'عهد الموظفين', icon: 'fa-briefcase', url: 'employee_custody')),
+        isA<SafeScreen>(),
+      );
+      expect(
+        MobileRouter.resolveScreen(NavItemModel(title: 'حسابات الإدارة العليا', icon: 'fa-building-shield', url: 'executive_accounts')),
         isA<SafeScreen>(),
       );
 
