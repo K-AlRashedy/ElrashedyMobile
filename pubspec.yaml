@@ -1,7 +1,7 @@
 name: elrashedy_erp
 description: "Al Rashedy ERP Mobile — Smart, optimized ERP companion for mobile devices."
 publish_to: "none"
-version: 1.5.0+2020
+version: 1.6.0+2050
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

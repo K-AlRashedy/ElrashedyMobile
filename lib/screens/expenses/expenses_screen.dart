@@ -173,6 +173,39 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
+  Future<void> _deleteExpense(Map<String, dynamic> exp) async {
+    final id = exp['id'] as int;
+    final accName = (exp['account'] as Map<String, dynamic>?)?['name']?.toString() ?? 'مصروف';
+    final amount = exp['amount']?.toString() ?? '0.00';
+    final isStandalone = exp['is_standalone'] == true;
+    final shiftDone = !isStandalone && (exp['shift']?['is_done'] == true);
+    final reversalHint = isStandalone
+        ? 'سيتم حذف المصروف #$id ($accName) بقيمة $amount ج.م ورد المبلغ لرصيد الخزينة تلقائياً.'
+        : shiftDone
+            ? 'سيتم حذف مصروف الوردية المعتمدة #$id ($accName) بقيمة $amount ج.م ورد المبلغ لرصيد الخزينة النقدية.'
+            : 'سيتم حذف مصروف الوردية المعلقة #$id ($accName) بقيمة $amount ج.م ورده إلى درج الوردية.';
+    final confirmed = await AppConfirmDialog.show(
+      context,
+      title: 'حذف المصروف نهائياً؟',
+      message: reversalHint,
+      confirmLabel: 'نعم، احذف وعُد للرصيد',
+      isDestructive: true,
+    );
+    if (!confirmed) return;
+
+    try {
+      final res = await _api.post('/api/v1/expenses/$id/delete/', idempotencyKey: _uuid.v4(), body: const {});
+      if (!mounted) return;
+      final msg = (res is Map<String, dynamic> && res['message'] != null)
+          ? res['message'].toString()
+          : 'تم حذف المصروف وعكس أثره على الرصيد بنجاح';
+      AppFeedback.showSuccess(context, msg);
+      await _loadExpenses();
+    } catch (e) {
+      if (mounted) AppFeedback.showError(context, e.toString());
+    }
+  }
+
   Future<int?> _pickAccountOption(
     BuildContext ctx, {
     required List<Map<String, dynamic>> items,
@@ -367,6 +400,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final canCreate = auth.allows('addexpense');
+    final canDelete = (auth.user?.isSuperuser == true) || auth.hasPermission('delete_cashinexpense');
     final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
     final normQ = _normalizeArabic(_searchCtrl.text);
     final visibleExpenses = normQ.isEmpty
@@ -620,10 +654,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                           ),
                                         ],
                                       ),
-                                      if ((isStandalone && !isCanceled) || !shiftDone) ...[
+                                      if ((isStandalone && !isCanceled) || !shiftDone || canDelete) ...[
                                         const Divider(height: 16),
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.end,
+                                        Wrap(
+                                          alignment: WrapAlignment.end,
+                                          spacing: 4,
                                           children: [
                                             if (isStandalone && !isCanceled)
                                               TextButton.icon(
@@ -648,6 +683,20 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                                   ),
                                                 ),
                                                 onPressed: () => _toggleCancelRestore(exp),
+                                              ),
+                                            if (canDelete)
+                                              TextButton.icon(
+                                                icon: const Icon(Icons.delete_forever_outlined, size: 18, color: AppColors.error),
+                                                label: const Text(
+                                                  'حذف',
+                                                  style: TextStyle(
+                                                    fontFamily: 'Cairo',
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: AppColors.error,
+                                                  ),
+                                                ),
+                                                onPressed: () => _deleteExpense(exp),
                                               ),
                                           ],
                                         ),

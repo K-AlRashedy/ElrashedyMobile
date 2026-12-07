@@ -33,6 +33,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
   List<Map<String, dynamic>> _optAccounts = [];
   List<Map<String, dynamic>> _optSuppliers = [];
   List<Map<String, dynamic>> _optEmployees = [];
+  List<Map<String, dynamic>> _optCustodyEmployees = [];
   List<Map<String, dynamic>> _optExecutives = [];
   String _operationalDate = '';
   final GlobalKey<CustodyTabState> _custodyTabKey = GlobalKey<CustodyTabState>();
@@ -216,6 +217,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           _optAccounts = _mapList(res['accounts']);
           _optSuppliers = _mapList(res['suppliers']);
           _optEmployees = _mapList(res['employees']);
+          _optCustodyEmployees = _mapList(res['custody_employees']);
           _optExecutives = _mapList(res['executives']);
           _operationalDate = res['operational_date']?.toString() ?? '';
         });
@@ -1591,7 +1593,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
         CustodyTab(
           key: _custodyTabKey,
           api: _api,
-          employees: _optEmployees,
+          employees: _optCustodyEmployees.isNotEmpty ? _optCustodyEmployees : _optEmployees,
           accounts: _optAccounts,
           suppliers: _optSuppliers,
           branches: _optAllBranches.isNotEmpty ? _optAllBranches : _optBranches,

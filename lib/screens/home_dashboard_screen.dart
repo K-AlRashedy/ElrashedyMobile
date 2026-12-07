@@ -29,6 +29,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   int _page = 0;
   String? _groupId;
   String _query = '';
+  AppUpdateInfo? _availableUpdate;
+  bool _updateBannerDismissed = false;
+  bool _updatePromptShown = false;
+  DateTime? _lastUpdateCheckAt;
 
   static const _labels = ['الرئيسية', 'الأقسام', 'حسابي'];
   static const _icons = [
@@ -51,12 +55,24 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     });
   }
 
-  Future<void> _checkUpdate() async {
-    if (AppConfig.isAndroid) return;
+  Future<void> _checkUpdate({bool force = false}) async {
+    final now = DateTime.now();
+    if (!force &&
+        _lastUpdateCheckAt != null &&
+        now.difference(_lastUpdateCheckAt!) < const Duration(minutes: 30)) {
+      return;
+    }
+    _lastUpdateCheckAt = now;
     final update =
         await AppUpdateService.checkForUpdate(context.read<ApiClient>());
-    if (mounted && update?.hasUpdate == true) {
-      AppUpdateService.showUpdatePrompt(context, update!);
+    if (!mounted || update == null) return;
+    setState(() {
+      _availableUpdate = update.hasUpdate ? update : null;
+      if (!update.hasUpdate) _updateBannerDismissed = false;
+    });
+    if (update.hasUpdate && !_updatePromptShown) {
+      _updatePromptShown = true;
+      AppUpdateService.showUpdatePrompt(context, update);
     }
   }
 
@@ -64,6 +80,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(context.read<AuthProvider>().refreshSession());
+      unawaited(_checkUpdate());
     }
   }
 
@@ -270,6 +287,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 const SizedBox(height: 14),
               ],
               if (_page == 0) ...[
+                if (_availableUpdate?.hasUpdate == true &&
+                    !_updateBannerDismissed) ...[
+                  _updateBanner(_availableUpdate!),
+                  const SizedBox(height: 12),
+                ],
                 _hero(user),
                 if (quick.isNotEmpty) ...[
                   const SizedBox(height: 24),
@@ -395,6 +417,75 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       if (items.isNotEmpty) result.add((group, items));
     }
     return result;
+  }
+
+  Widget _updateBanner(AppUpdateInfo update) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFECFDF5),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: const BoxDecoration(
+              color: AppColors.primary,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.system_update_rounded,
+                color: Colors.white, size: 18),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: InkWell(
+              onTap: () => AppUpdateService.showUpdatePrompt(context, update),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'تحديث جديد متوفر (${update.latestVersion})',
+                    style: const TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primaryDark,
+                    ),
+                  ),
+                  const Text(
+                    'اضغط هنا لتحديث التطبيق والانتقال إلى Google Play',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 11.5,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => AppUpdateService.openStoreUpdate(update),
+            child: const Text(
+              'تحديث',
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          if (!update.forceUpdate)
+            IconButton(
+              icon: const Icon(Icons.close_rounded,
+                  size: 18, color: AppColors.textMuted),
+              tooltip: 'إخفاء',
+              onPressed: () => setState(() => _updateBannerDismissed = true),
+            ),
+        ],
+      ),
+    );
   }
 
   Widget _hero(UserModel user) {

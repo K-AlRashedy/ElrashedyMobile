@@ -25,9 +25,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    if (!AppConfig.isAndroid) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _checkVersion());
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkVersion());
   }
 
   Future<void> _checkVersion({bool showToastIfCurrent = false}) async {
@@ -215,14 +213,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 16),
           if (AppConfig.isAndroid)
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.system_update_outlined),
-                title: const Text('التحديثات عبر Google Play'),
-                subtitle: const Text('الإصدار ${AppConfig.version}'),
-                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-                onTap: () =>
-                    _openDownloadPath(auth.serverUrl, AppConfig.playStoreUrl),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: _updateInfo?.hasUpdate == true
+                      ? AppColors.primary
+                      : AppColors.border,
+                  width: _updateInfo?.hasUpdate == true ? 1.5 : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.system_update_outlined,
+                        color: AppColors.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'التحديثات عبر Google Play',
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14.5,
+                          ),
+                        ),
+                      ),
+                      if (_checkingUpdate)
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        TextButton.icon(
+                          onPressed: () =>
+                              _checkVersion(showToastIfCurrent: true),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text(
+                            'فحص التحديثات',
+                            style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'الإصدار المثبت: ${AppConfig.version}'
+                    '${_updateInfo != null ? ' · أحدث إصدار: ${_updateInfo!.latestVersion}' : ''}',
+                    style: const TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 12,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  if (_updateInfo?.hasUpdate == true) ...[
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      onPressed: () =>
+                          AppUpdateService.showUpdatePrompt(context, _updateInfo!),
+                      icon: const Icon(Icons.shop_rounded, size: 18),
+                      label: Text(
+                        'تحديث جديد متاح (${_updateInfo!.latestVersion}) — حدّث الآن',
+                        style: const TextStyle(
+                            fontFamily: 'Cairo', fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                        label: const Text(
+                          'فتح صفحة التطبيق على Google Play',
+                          style: TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                        ),
+                        onPressed: () =>
+                            _openDownloadPath(auth.serverUrl, AppConfig.playStoreUrl),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             )
           else

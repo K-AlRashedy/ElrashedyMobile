@@ -129,6 +129,8 @@ jobs:
           flutter build appbundle --release \
             --build-name="${{ steps.version.outputs.name }}" \
             --build-number="${{ steps.version.outputs.code }}" \
+            --dart-define=APP_VERSION="${{ steps.version.outputs.name }}" \
+            --dart-define=APP_BUILD_NUMBER="${{ steps.version.outputs.code }}" \
             --android-skip-build-dependency-validation
 
       - name: Build Release APK
@@ -136,6 +138,8 @@ jobs:
           flutter build apk --release \
             --build-name="${{ steps.version.outputs.name }}" \
             --build-number="${{ steps.version.outputs.code }}" \
+            --dart-define=APP_VERSION="${{ steps.version.outputs.name }}" \
+            --dart-define=APP_BUILD_NUMBER="${{ steps.version.outputs.code }}" \
             --android-skip-build-dependency-validation
 
       - name: Upload Android AAB
@@ -190,8 +194,26 @@ jobs:
       - name: Get Dependencies
         run: flutter pub get
 
+      - name: Resolve Version
+        id: version
+        run: |
+          RAW_VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | tr -d '"\r')
+          VERSION_NAME="${RAW_VER%%+*}"
+          BASE_CODE="${RAW_VER##*+}"
+          if [ "$BASE_CODE" = "$RAW_VER" ] || [ -z "$BASE_CODE" ]; then
+            BASE_CODE=1
+          fi
+          BUILD_NUMBER=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+
       - name: Build iOS Application (Unsigned)
-        run: flutter build ios --release --no-codesign
+        run: |
+          flutter build ios --release --no-codesign \
+            --build-name="${{ steps.version.outputs.name }}" \
+            --build-number="${{ steps.version.outputs.code }}" \
+            --dart-define=APP_VERSION="${{ steps.version.outputs.name }}" \
+            --dart-define=APP_BUILD_NUMBER="${{ steps.version.outputs.code }}"
 
       - name: Package Payload to .ipa
         run: |
@@ -258,10 +280,10 @@ jobs:
           make_latest: true
           body: |
             ### 📱 التحديث الأحدث لتطبيق الرشيدي ERP (v${{ steps.version.outputs.name }} • Build ${{ steps.version.outputs.code }})
-            - بناء آلي لكل من **Android (AAB + APK)** و **iOS (IPA)** مع النشر الآلي على Google Play عند توفر مفاتيح التوقيع والحساب الخدمي.
-            - إضافة **عهد الموظفين الدوارة** (صرف العهدة وتسويتها كمصاريف أو سدادات موردين أو رد نقدي).
-            - إضافة **حسابات الإدارة العليا** وتجميع **ضيافة نقاط البيع (POS)** تلقائياً لكل شريك، مع عزل بيانات أصحاب المال عن تقارير شؤون العاملين والرواتب.
-            - ربط شاشة الإعدادات بصفحة التطبيق الرسمية على **Google Play**.
+            - بناء آلي لكل من **Android (AAB + APK)** و **iOS (IPA)** مع النشر الآلي على Google Play.
+            - فحص تلقائي للتحديثات داخل التطبيق وإشعار المستخدم بالتحديث المتاح على **Google Play**.
+            - حذف المصروفات مباشرة مع **عكس الرصيد تلقائياً على الخزينة** أو الوردية أو العهدة.
+            - إتاحة **عهد الموظفين لأصحاب المال**، بالإضافة لحسابات الإدارة العليا وضيافة نقاط البيع.
           files: |
             dist-android/*.apk
             dist-android/*.aab
