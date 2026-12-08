@@ -27,6 +27,11 @@ class AuthProvider extends ChangeNotifier {
   bool _isLoading = false;
   String? _errorMessage;
   bool _autoLoginNetworkError = false;
+  int _unreadNotificationsCount = 0;
+  int _waitingTreasurySupplyCount = 0;
+  int _waitingSalesSupplyCount = 0;
+  int _waitingSalesConfirmCount = 0;
+  int _waitingSalesEntryCount = 0;
 
   UserModel? get user => _user;
   String? get token => _token;
@@ -44,6 +49,11 @@ class AuthProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
   bool get autoLoginNetworkError => _autoLoginNetworkError;
+  int get unreadNotificationsCount => _unreadNotificationsCount;
+  int get waitingTreasurySupplyCount => _waitingTreasurySupplyCount;
+  int get waitingSalesSupplyCount => _waitingSalesSupplyCount;
+  int get waitingSalesConfirmCount => _waitingSalesConfirmCount;
+  int get waitingSalesEntryCount => _waitingSalesEntryCount;
 
   static bool _isPosNavItem(NavItemModel item) {
     final url = (item.url ?? '').trim();
@@ -92,6 +102,7 @@ class AuthProvider extends ChangeNotifier {
     final previousPermissions = _permissions;
     const legacyPermissions = {
       'add_cashin': 'add_cashin',
+      'non_pos_shifts': 'manage_sales_approval',
       'products': 'view_products',
       'addproduct': 'add_products',
       'orders': 'view_orders',
@@ -150,6 +161,44 @@ class AuthProvider extends ChangeNotifier {
     _userBranches = rawBranches.whereType<Map<String, dynamic>>().map(BranchModel.fromJson).toList();
     final rawAll = data['all_branches'] as List<dynamic>? ?? [];
     _allBranches = rawAll.whereType<Map<String, dynamic>>().map(BranchModel.fromJson).toList();
+    final rawUnread = data['unread_notifications_count'];
+    if (rawUnread is int) {
+      _unreadNotificationsCount = rawUnread;
+    } else if (rawUnread is num) {
+      _unreadNotificationsCount = rawUnread.toInt();
+    }
+    final rawSupply = data['executive_supply_summary'];
+    if (rawSupply is Map<String, dynamic>) {
+      _waitingTreasurySupplyCount = (rawSupply['waiting_treasury_count'] as num?)?.toInt() ?? 0;
+      _waitingSalesSupplyCount = (rawSupply['waiting_sales_count'] as num?)?.toInt() ?? 0;
+      _waitingSalesConfirmCount = (rawSupply['waiting_sales_confirm_count'] as num?)?.toInt() ?? 0;
+      _waitingSalesEntryCount = (rawSupply['waiting_sales_entry_count'] as num?)?.toInt() ?? 0;
+    } else {
+      _waitingTreasurySupplyCount = 0;
+      _waitingSalesSupplyCount = 0;
+      _waitingSalesConfirmCount = 0;
+      _waitingSalesEntryCount = 0;
+    }
+  }
+
+  void setUnreadNotificationsCount(int count) {
+    final normalized = count < 0 ? 0 : count;
+    if (_unreadNotificationsCount == normalized) return;
+    _unreadNotificationsCount = normalized;
+    notifyListeners();
+  }
+
+  Future<void> refreshUnreadNotifications() async {
+    if (!isAuthenticated || !isOwner) return;
+    try {
+      final data = await _api.get('/api/v1/notifications/', queryParams: {'page_size': '1'});
+      if (data is Map<String, dynamic>) {
+        final raw = data['unread_count'];
+        if (raw is num) {
+          setUnreadNotificationsCount(raw.toInt());
+        }
+      }
+    } catch (_) {}
   }
 
   void _clearMemory() {
@@ -161,6 +210,11 @@ class AuthProvider extends ChangeNotifier {
     _refresh = null;
     _userBranches = [];
     _allBranches = [];
+    _unreadNotificationsCount = 0;
+    _waitingTreasurySupplyCount = 0;
+    _waitingSalesSupplyCount = 0;
+    _waitingSalesConfirmCount = 0;
+    _waitingSalesEntryCount = 0;
     _api.setToken(null);
   }
 

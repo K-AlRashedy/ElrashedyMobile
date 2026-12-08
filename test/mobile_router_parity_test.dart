@@ -73,6 +73,7 @@ void main() {
       'addexpense',
       // Sales
       'selling_orders',
+      'non_pos_shifts',
       'sell',
       // Stock
       'stock',

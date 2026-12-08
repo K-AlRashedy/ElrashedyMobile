@@ -14,6 +14,9 @@ import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/os_brand.dart';
+import 'notifications/notifications_screen.dart';
+import 'safe/safe_screen.dart';
+import 'sales/sales_screen.dart';
 import 'settings/settings_screen.dart';
 
 class HomeDashboardScreen extends StatefulWidget {
@@ -79,7 +82,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      unawaited(context.read<AuthProvider>().refreshSession());
+      final auth = context.read<AuthProvider>();
+      unawaited(auth.refreshSession());
+      unawaited(auth.refreshUnreadNotifications());
       unawaited(_checkUpdate());
     }
   }
@@ -104,9 +109,158 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   Future<void> _refreshAccess() async {
     final auth = context.read<AuthProvider>();
     final refreshed = await auth.refreshSession();
+    unawaited(auth.refreshUnreadNotifications());
     if (!refreshed && mounted && auth.isAuthenticated) {
       AppFeedback.showError(context, 'تعذر تحديث الأقسام. حاول مرة أخرى.');
     }
+  }
+
+  Future<void> _openNotifications() async {
+    final auth = context.read<AuthProvider>();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const NotificationsScreen()),
+    );
+    if (mounted) {
+      unawaited(auth.refreshUnreadNotifications());
+    }
+  }
+
+  Widget _notificationBellButton(int unreadCount) {
+    return IconButton(
+      onPressed: _openNotifications,
+      tooltip: 'الإشعارات',
+      icon: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          const Icon(Icons.notifications_outlined),
+          if (unreadCount > 0)
+            Positioned(
+              top: -4,
+              right: -4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+                decoration: BoxDecoration(
+                  color: AppColors.error,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  unreadCount > 99 ? '99+' : '$unreadCount',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _executiveAlertsBanner(int unreadCount) {
+    return InkWell(
+      onTap: _openNotifications,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppColors.dangerSoft,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.error.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.notification_important_rounded, color: AppColors.error),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'لديك $unreadCount إشعار غير مقروء حول فروقات أو رفض أوامر البيع — اضغط للمراجعة',
+                style: const TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.error,
+                ),
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.error, textDirection: TextDirection.rtl),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _executiveSupplyOverview(AuthProvider auth) {
+    final canOpenTreasury = auth.user?.isSuperuser == true ||
+        auth.allows('safe_pending_transactions') ||
+        auth.hasPermission('view_cashin') ||
+        auth.hasPermission('change_cashin');
+    final canOpenSales = auth.user?.isSuperuser == true ||
+        auth.allows('selling_orders') ||
+        auth.hasPermission('view_selling_orders') ||
+        auth.hasPermission('manage_sales_approval') ||
+        auth.hasPermission('review_selling_orders');
+
+    Future<void> openTreasury() async {
+      if (!canOpenTreasury) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const SafeScreen(initialTab: 0)),
+      );
+      if (mounted) unawaited(auth.refreshSession());
+    }
+
+    Future<void> openSales() async {
+      if (!canOpenSales) return;
+      final tab = auth.waitingSalesConfirmCount > 0
+          ? 1
+          : (auth.waitingSalesEntryCount > 0 ? 2 : 1);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => SalesScreen(initialTab: tab)),
+      );
+      if (mounted) unawaited(auth.refreshSession());
+    }
+
+    final treasuryCount = auth.waitingTreasurySupplyCount;
+    final salesCount = auth.waitingSalesSupplyCount;
+    final salesSub = salesCount > 0
+        ? 'تأكيد: ${auth.waitingSalesConfirmCount} · بدون POS: ${auth.waitingSalesEntryCount}'
+        : 'بانتظار مراجعة أو تأكيد المبيعات';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _heading('بانتظار إجراءك'),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _SupplyPendingCard(
+                icon: Icons.account_balance_wallet_rounded,
+                count: treasuryCount,
+                title: 'أوامر التوريد المعلقة على الخزينة',
+                subtitle: 'بانتظار اعتماد الخزينة',
+                accentColor: AppColors.warning,
+                onTap: canOpenTreasury ? openTreasury : null,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _SupplyPendingCard(
+                icon: Icons.point_of_sale_rounded,
+                count: salesCount,
+                title: 'أوامر التوريد المعلقة على المبيعات',
+                subtitle: salesSub,
+                accentColor: salesCount > 0 ? AppColors.error : AppColors.info,
+                onTap: canOpenSales ? openSales : null,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Future<void> _logout() async {
@@ -142,8 +296,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               : AppBar(
                   title: const _Wordmark(),
                   actions: _page == 2
-                      ? null
+                      ? (auth.isOwner ? [_notificationBellButton(auth.unreadNotificationsCount), const SizedBox(width: 8)] : null)
                       : [
+                          if (auth.isOwner) _notificationBellButton(auth.unreadNotificationsCount),
                           IconButton(
                             onPressed: _refreshAccess,
                             tooltip: 'تحديث الأقسام',
@@ -276,6 +431,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 Row(
                   children: [
                     Expanded(child: _heading(title)),
+                    if (context.watch<AuthProvider>().isOwner)
+                      _notificationBellButton(context.watch<AuthProvider>().unreadNotificationsCount),
                     if (_page != 2)
                       IconButton(
                         onPressed: _refreshAccess,
@@ -287,12 +444,21 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 const SizedBox(height: 14),
               ],
               if (_page == 0) ...[
+                if (context.watch<AuthProvider>().isOwner &&
+                    context.watch<AuthProvider>().unreadNotificationsCount > 0) ...[
+                  _executiveAlertsBanner(context.watch<AuthProvider>().unreadNotificationsCount),
+                  const SizedBox(height: 12),
+                ],
                 if (_availableUpdate?.hasUpdate == true &&
                     !_updateBannerDismissed) ...[
                   _updateBanner(_availableUpdate!),
                   const SizedBox(height: 12),
                 ],
                 _hero(user),
+                if (context.watch<AuthProvider>().isOwner) ...[
+                  const SizedBox(height: 16),
+                  _executiveSupplyOverview(context.watch<AuthProvider>()),
+                ],
                 if (quick.isNotEmpty) ...[
                   const SizedBox(height: 24),
                   _heading('إجراءات سريعة'),
@@ -663,6 +829,94 @@ class _Wordmark extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SupplyPendingCard extends StatelessWidget {
+  const _SupplyPendingCard({
+    required this.icon,
+    required this.count,
+    required this.title,
+    required this.subtitle,
+    required this.accentColor,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final int count;
+  final String title;
+  final String subtitle;
+  final Color accentColor;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = count > 0;
+    final highlightColor = active ? accentColor : AppColors.textMuted;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: active ? accentColor.withValues(alpha: 0.35) : AppColors.border,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: highlightColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(icon, color: highlightColor, size: 20),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '$count',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      color: highlightColor,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  height: 1.35,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 11,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

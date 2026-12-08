@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
@@ -12,43 +14,79 @@ import '../../widgets/numeric_keypad_sheet.dart';
 
 class SalesScreen extends StatefulWidget {
   final bool openCreate;
+  final int initialTab;
+  final int? initialOrderId;
 
-  const SalesScreen({super.key, this.openCreate = false});
+  const SalesScreen({
+    super.key,
+    this.openCreate = false,
+    this.initialTab = 0,
+    this.initialOrderId,
+  });
 
   @override
   State<SalesScreen> createState() => _SalesScreenState();
 }
 
-class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStateMixin {
+class _SalesScreenState extends State<SalesScreen>
+    with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final _uuid = const Uuid();
   ApiCancelToken? _salesCancelToken;
 
   List<Map<String, dynamic>> _salesOrders = [];
+  List<Map<String, dynamic>> _nonPosRows = [];
   List<Map<String, dynamic>> _soldProducts = [];
+  Map<String, dynamic> _tabCounts = {};
+  Map<String, dynamic> _nonPosCounts = {};
+  Map<String, dynamic> _kpis = {};
+
   bool _isLoading = true;
   String? _error;
   String? _catalogError;
   String _searchQuery = '';
+  String _nonPosFilter = 'all';
   int? _selectedBranchId;
 
+  static const _tabs = <(String, String)>[
+    ('all', 'الكل'),
+    ('pending_manager', 'جاهز للتأكيد'),
+    ('non_pos', 'فروع بدون POS'),
+    ('awaiting_treasury', 'بانتظار الخزينة'),
+    ('confirmed', 'المؤكدة'),
+    ('discrepancy', 'فروقات / مرفوض'),
+    ('draft', 'مسودات'),
+  ];
+
   ApiClient get _api => context.read<ApiClient>();
+
+  bool _isSalesManager(AuthProvider auth) =>
+      auth.hasPermission('manage_sales_approval') ||
+      auth.hasPermission('review_selling_orders');
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    final safeTab = widget.initialTab.clamp(0, _tabs.length - 1);
+    _tabController = TabController(
+      length: _tabs.length,
+      vsync: this,
+      initialIndex: safeTab,
+    );
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging && mounted) {
-        _loadSales();
+        _loadCurrentTab();
         setState(() {});
       }
     });
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await Future.wait([_loadSales(), _loadSoldCatalog()]);
-      if (widget.openCreate && mounted) {
-        _showSaleFormSheet();
+      await Future.wait([_loadCurrentTab(), _loadSoldCatalog()]);
+      if (!mounted) return;
+      if (widget.initialOrderId != null) {
+        await _openOrderById(widget.initialOrderId!);
+      } else if (widget.openCreate) {
+        await _showSaleFormSheet();
       }
     });
   }
@@ -84,6 +122,14 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
     }
   }
 
+  Future<void> _loadCurrentTab() async {
+    if (_tabController.index == 2 && _isSalesManager(context.read<AuthProvider>())) {
+      await _loadNonPosShifts();
+    } else {
+      await _loadSales();
+    }
+  }
+
   Future<void> _loadSales() async {
     _salesCancelToken?.cancel();
     final token = ApiCancelToken();
@@ -94,28 +140,99 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
       _error = null;
     });
     try {
-      final params = <String, dynamic>{'page_size': '100'};
-      if (_tabController.index == 1) {
-        params['status'] = 'draft';
-      } else if (_tabController.index == 2) {
-        params['status'] = 'confirmed';
-      }
+      final tabKey = _tabs[_tabController.index].$1;
+      final params = <String, dynamic>{
+        'page_size': '100',
+        'tab': tabKey,
+      };
       if (_selectedBranchId != null) {
         params['branch_id'] = _selectedBranchId.toString();
       }
+      if (_searchQuery.trim().isNotEmpty) {
+        params['q'] = _searchQuery.trim();
+      }
       final res = await _api.get('/api/v1/sales/', queryParams: params, cancelToken: token);
       if (res is Map<String, dynamic> && mounted) {
-        final raw = res['results'] as List<dynamic>? ?? res['sales'] as List<dynamic>? ?? [];
+        final raw = res['results'] as List<dynamic>? ??
+            res['sales'] as List<dynamic>? ??
+            [];
         setState(() {
           _salesOrders = raw.whereType<Map<String, dynamic>>().toList();
+          _tabCounts = (res['tab_counts'] as Map<String, dynamic>?) ?? _tabCounts;
+          _kpis = (res['kpis'] as Map<String, dynamic>?) ?? _kpis;
           _isLoading = false;
         });
       }
     } on ApiException catch (e) {
       if (e.message == 'تم إلغاء الطلب.') return;
-      if (mounted) setState(() { _isLoading = false; _error = e.message; });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _error = e.message;
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() { _isLoading = false; _error = e.toString(); });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _error = e.toString();
+        });
+      }
+    }
+  }
+
+  Future<void> _loadNonPosShifts() async {
+    _salesCancelToken?.cancel();
+    final token = ApiCancelToken();
+    _salesCancelToken = token;
+
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final params = <String, dynamic>{'status': _nonPosFilter};
+      if (_selectedBranchId != null) {
+        params['branch_id'] = _selectedBranchId.toString();
+      }
+      if (_searchQuery.trim().isNotEmpty) {
+        params['q'] = _searchQuery.trim();
+      }
+      final res = await _api.get('/api/v1/sales/non-pos/', queryParams: params, cancelToken: token);
+      if (res is Map<String, dynamic> && mounted) {
+        final raw = res['results'] as List<dynamic>? ?? [];
+        setState(() {
+          _nonPosRows = raw.whereType<Map<String, dynamic>>().toList();
+          _nonPosCounts = (res['counts'] as Map<String, dynamic>?) ?? _nonPosCounts;
+          _isLoading = false;
+        });
+      }
+    } on ApiException catch (e) {
+      if (e.message == 'تم إلغاء الطلب.') return;
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _error = e.message;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _error = e.toString();
+        });
+      }
+    }
+  }
+
+  Future<void> _openOrderById(int orderId) async {
+    try {
+      final res = await _api.get('/api/v1/sales/$orderId/');
+      if (res is Map<String, dynamic> && mounted) {
+        await _showOrderDetailSheet(res, preloadedDetail: res);
+      }
+    } catch (e) {
+      if (mounted) AppFeedback.showError(context, e.toString());
     }
   }
 
@@ -132,7 +249,7 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
       await _api.post('/api/v1/sales/$orderId/confirm/', idempotencyKey: _uuid.v4(), body: const {});
       if (mounted) {
         AppFeedback.showSuccess(context, 'تم تأكيد واعتماد أمر البيع بنجاح');
-        await _loadSales();
+        await _loadCurrentTab();
       }
     } catch (e) {
       if (mounted) AppFeedback.showError(context, e.toString());
@@ -153,140 +270,673 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
       await _api.post('/api/v1/sales/$orderId/delete/', idempotencyKey: _uuid.v4(), body: const {});
       if (mounted) {
         AppFeedback.showSuccess(context, 'تم حذف أمر البيع المسودة بنجاح');
-        await _loadSales();
+        await _loadCurrentTab();
       }
     } catch (e) {
       if (mounted) AppFeedback.showError(context, e.toString());
     }
   }
 
-  void _showOrderDetailSheet(Map<String, dynamic> order) {
-    final items = (order['items'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>().toList();
-    final isSaved = order['is_saved'] == true;
+  Color _workflowColor(String status) {
+    switch (status) {
+      case 'confirmed':
+        return AppColors.success;
+      case 'discrepancy':
+        return AppColors.warning;
+      case 'pending_manager':
+        return AppColors.info;
+      case 'awaiting_sales_entry':
+        return AppColors.accentPurple;
+      case 'rejected':
+        return AppColors.error;
+      case 'awaiting_treasury':
+      case 'draft':
+      default:
+        return AppColors.warning;
+    }
+  }
 
-    showModalBottomSheet(
+  Future<void> _showManualShiftEntrySheet({
+    required Map<String, dynamic> cashIn,
+    Map<String, dynamic>? salesOrder,
+  }) async {
+    final cashInId = cashIn['id'] as int;
+    final cashInDone = cashIn['is_done'] == true;
+    final realAmount = double.tryParse((cashIn['real_amount'] ?? '0').toString()) ?? 0.0;
+    final initialSales = salesOrder?['declared_sales_total']?.toString() ??
+        cashIn['total_amount']?.toString() ??
+        '0';
+    final salesCtrl = TextEditingController(text: initialSales);
+    final notesCtrl = TextEditingController(text: salesOrder?['manager_notes']?.toString() ?? '');
+    bool submitting = false;
+    String? inlineError;
+
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        height: MediaQuery.of(ctx).size.height * 0.78,
-        padding: const EdgeInsets.all(22),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text('أمر بيع #${order['id']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 18, fontWeight: FontWeight.bold))),
-                IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(ctx)),
-              ],
-            ),
-            Row(
-              children: [
-                Expanded(child: Text('الفرع: ${order['branch_name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', color: AppColors.textSecondary))),
-                AppStatusBadge(label: isSaved ? 'مؤكد ومعتمد' : 'مسودة معلقة', color: isSaved ? AppColors.success : AppColors.warning),
-              ],
-            ),
-            if (order['date'] != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  'التاريخ: ${order['date']} • نقدية إضافية: ${order['cash'] ?? '0.00'} ج.م',
-                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textMuted),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final declared = double.tryParse(salesCtrl.text.trim());
+          final diff = declared == null ? null : ((realAmount - declared) * 100).round() / 100;
+
+          Future<void> submit({required bool confirm}) async {
+            final parsed = double.tryParse(salesCtrl.text.trim());
+            if (parsed == null || parsed < 0) {
+              setSheetState(() => inlineError = 'أدخل رقم مبيعات صحيحاً.');
+              return;
+            }
+            if (confirm && diff != null && diff.abs() > 0.001 && notesCtrl.text.trim().isEmpty) {
+              setSheetState(() => inlineError = 'يوجد فرق بين المبيعات والتوريد؛ يرجى كتابة ملاحظة توضيحية.');
+              return;
+            }
+            setSheetState(() {
+              submitting = true;
+              inlineError = null;
+            });
+            try {
+              await _api.post(
+                '/api/v1/sales/manual-shift/$cashInId/declare/',
+                idempotencyKey: _uuid.v4(),
+                body: {
+                  'declared_sales_total': parsed.toStringAsFixed(2),
+                  'manager_notes': notesCtrl.text.trim(),
+                  'confirm': confirm,
+                },
+              );
+              if (!mounted) return;
+              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+              AppFeedback.showSuccess(
+                context,
+                confirm ? 'تم تسجيل وتأكيد مبيعات الوردية بنجاح.' : 'تم حفظ رقم مبيعات الوردية.',
+              );
+              unawaited(context.read<AuthProvider>().refreshUnreadNotifications());
+              await _loadCurrentTab();
+            } catch (e) {
+              if (ctx.mounted) {
+                setSheetState(() {
+                  submitting = false;
+                  inlineError = e.toString();
+                });
+              }
+            }
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'تسجيل مبيعات وردية #${cashIn['id']} • ${cashIn['branch_name'] ?? ''}',
+                            style: const TextStyle(fontFamily: 'Cairo', fontSize: 16.5, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(sheetCtx)),
+                      ],
+                    ),
+                    Text(
+                      '${cashIn['date'] ?? ''} • ${cashIn['shift_display'] ?? ''} • الكاشير: ${cashIn['cashier_name'] ?? '—'}',
+                      style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    AppInlineError(message: inlineError),
+                    if (!cashInDone)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.warningSoft,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Text(
+                          'تنبيه: لم يقبل محاسب الخزينة أمر التوريد بعد. يمكنك حفظ الرقم الآن وسيُفعّل التأكيد النهائي بعد اعتماد الخزينة.',
+                          style: TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.warning),
+                        ),
+                      ),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: AppColors.surfaceMuted, borderRadius: BorderRadius.circular(12)),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('توريد الخزينة الفعلي:', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                          Text('${cashIn['real_amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.primary)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: salesCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (_) => setSheetState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'إجمالي مبيعات الفرع الفعلي (ج.م) *',
+                        prefixIcon: Icon(Icons.calculate_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    if (diff != null)
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: diff.abs() < 0.005
+                              ? AppColors.successSoft
+                              : (diff > 0 ? AppColors.infoSoft : AppColors.dangerSoft),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          diff.abs() < 0.005
+                              ? 'مطابق تماماً لتوريد الخزينة (0.00 ج.م)'
+                              : (diff > 0
+                                  ? 'فائض بالتوريد عن المبيعات: +${diff.toStringAsFixed(2)} ج.م'
+                                  : 'عجز بالتوريد عن المبيعات: ${diff.toStringAsFixed(2)} ج.م'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.bold,
+                            color: diff.abs() < 0.005
+                                ? AppColors.success
+                                : (diff > 0 ? AppColors.info : AppColors.error),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: notesCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'ملاحظات مدير المبيعات (إلزامي عند وجود فرق)',
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: submitting ? null : () => submit(confirm: false),
+                            child: const Text('حفظ الرقم فقط'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: (submitting || !cashInDone) ? null : () => submit(confirm: true),
+                            child: submitting
+                                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                                : const Text('تسجيل وتأكيد نهائي'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-            const Divider(height: 22),
-            const Text('بنود الأمر:', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 8),
-            Expanded(
-              child: items.isEmpty
-                  ? const Center(child: Text('لا توجد بنود في هذا الأمر', style: TextStyle(fontFamily: 'Cairo', color: AppColors.textSecondary)))
-                  : ListView.separated(
-                      itemCount: items.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (c, idx) {
-                        final line = items[idx];
-                        final isWholesale = line['is_wholesale'] == true;
-                        return Container(
+            ),
+          );
+        },
+      ),
+    );
+    salesCtrl.dispose();
+    notesCtrl.dispose();
+  }
+
+  Future<void> _showOrderDetailSheet(
+    Map<String, dynamic> summaryOrder, {
+    Map<String, dynamic>? preloadedDetail,
+  }) async {
+    Map<String, dynamic> order = preloadedDetail ?? summaryOrder;
+    bool loadingDetail = preloadedDetail == null;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          if (loadingDetail) {
+            loadingDetail = false;
+            unawaited(() async {
+              try {
+                final fresh = await _api.get('/api/v1/sales/${summaryOrder['id']}/');
+                if (fresh is Map<String, dynamic> && ctx.mounted) {
+                  setSheetState(() => order = fresh);
+                }
+              } catch (_) {}
+            }());
+          }
+
+          final auth = context.read<AuthProvider>();
+          final isSalesMgr = _isSalesManager(auth);
+          final source = order['source']?.toString() ?? 'manual';
+          final workflowStatus = order['workflow_status']?.toString() ?? 'draft';
+          final isShiftOrder = source == 'pos_shift' || source == 'manual_shift';
+          final isFinalized = workflowStatus == 'confirmed' || workflowStatus == 'discrepancy';
+          final cashInDone = order['cash_in_done'] == true;
+          final rec = order['reconciliation'] as Map<String, dynamic>?;
+          final items = (order['items'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>().toList();
+          final paidTickets = (rec?['paid_tickets'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>().toList();
+          final stepper = (rec?['stepper'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>().toList();
+          final varianceState = rec?['variance_state']?.toString() ?? '';
+          final varianceStr = order['variance_amount']?.toString() ?? '0.00';
+          final varianceNum = double.tryParse(varianceStr) ?? 0.0;
+          final hasVariance = varianceNum.abs() > 0.001;
+
+          Future<void> managerConfirm() async {
+            final noteCtrl = TextEditingController(text: order['manager_notes']?.toString() ?? '');
+            String? err;
+            final ok = await showDialog<bool>(
+              context: ctx,
+              builder: (dCtx) => StatefulBuilder(
+                builder: (dCtx, setDState) => AlertDialog(
+                  title: Text('تأكيد أمر بيع #${order['id']}', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (hasVariance)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(color: AppColors.warningSoft, borderRadius: BorderRadius.circular(10)),
+                          child: Text(
+                            'يوجد فرق مطابقة بقيمة $varianceStr ج.م — يرجى كتابة ملاحظة توضيحية.',
+                            style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.warning),
+                          ),
+                        ),
+                      if (err != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(err!, style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.error)),
+                        ),
+                      TextField(
+                        controller: noteCtrl,
+                        maxLines: 3,
+                        decoration: InputDecoration(
+                          labelText: hasVariance ? 'سبب الفرق (إلزامي)' : 'ملاحظات (اختياري)',
+                        ),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('إلغاء')),
+                    FilledButton(
+                      onPressed: () {
+                        if (hasVariance && noteCtrl.text.trim().isEmpty) {
+                          setDState(() => err = 'يرجى كتابة سبب الفرق أولاً.');
+                          return;
+                        }
+                        Navigator.pop(dCtx, true);
+                      },
+                      child: const Text('تأكيد نهائي'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+            final noteText = noteCtrl.text.trim();
+            noteCtrl.dispose();
+            if (ok != true) return;
+            try {
+              await _api.post(
+                '/api/v1/sales/${order['id']}/manager-confirm/',
+                idempotencyKey: _uuid.v4(),
+                body: {'manager_notes': noteText},
+              );
+              if (!mounted) return;
+              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+              AppFeedback.showSuccess(context, 'تم تأكيد ومطابقة أمر البيع بنجاح.');
+              unawaited(context.read<AuthProvider>().refreshUnreadNotifications());
+              await _loadCurrentTab();
+            } catch (e) {
+              if (mounted) AppFeedback.showError(context, e.toString());
+            }
+          }
+
+          Future<void> managerReject() async {
+            final reasonCtrl = TextEditingController();
+            String? err;
+            final ok = await showDialog<bool>(
+              context: ctx,
+              builder: (dCtx) => StatefulBuilder(
+                builder: (dCtx, setDState) => AlertDialog(
+                  title: const Text('رفض / إعادة للمراجعة', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (err != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(err!, style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.error)),
+                        ),
+                      TextField(
+                        controller: reasonCtrl,
+                        maxLines: 3,
+                        decoration: const InputDecoration(labelText: 'سبب الرفض (إلزامي)'),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('إلغاء')),
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: AppColors.error),
+                      onPressed: () {
+                        if (reasonCtrl.text.trim().isEmpty) {
+                          setDState(() => err = 'يرجى كتابة سبب الرفض.');
+                          return;
+                        }
+                        Navigator.pop(dCtx, true);
+                      },
+                      child: const Text('تسجيل الرفض'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+            final reasonText = reasonCtrl.text.trim();
+            reasonCtrl.dispose();
+            if (ok != true) return;
+            try {
+              await _api.post(
+                '/api/v1/sales/${order['id']}/manager-reject/',
+                idempotencyKey: _uuid.v4(),
+                body: {'manager_notes': reasonText},
+              );
+              if (!mounted) return;
+              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+              AppFeedback.showSuccess(context, 'تم تسجيل الرفض وإرسال إشعار للإدارة.');
+              unawaited(context.read<AuthProvider>().refreshUnreadNotifications());
+              await _loadCurrentTab();
+            } catch (e) {
+              if (mounted) AppFeedback.showError(context, e.toString());
+            }
+          }
+
+          return Container(
+            height: MediaQuery.of(ctx).size.height * 0.88,
+            padding: const EdgeInsets.all(20),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('أمر بيع #${order['id']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 18, fontWeight: FontWeight.bold)),
+                          Text(
+                            '${order['branch_name'] ?? ''} • ${order['source_display'] ?? ''}',
+                            style: const TextStyle(fontFamily: 'Cairo', fontSize: 12.5, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    AppStatusBadge(
+                      label: order['workflow_status_display']?.toString() ?? (order['is_saved'] == true ? 'معتمد' : 'مسودة'),
+                      color: _workflowColor(workflowStatus),
+                    ),
+                    IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(sheetCtx)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: ListView(
+                    children: [
+                      if (stepper.isNotEmpty) ...[
+                        Container(
                           padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(color: AppColors.surfaceMuted, borderRadius: BorderRadius.circular(12)),
-                          child: Row(
+                          decoration: BoxDecoration(color: AppColors.surfaceMuted, borderRadius: BorderRadius.circular(14)),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Wrap(
-                                      spacing: 6,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
-                                      children: [
-                                        Text(line['product']?['name']?.toString() ?? line['product_name']?.toString() ?? '', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13.5)),
-                                        if (isWholesale) const AppStatusBadge(label: 'جملة', color: AppColors.info),
-                                      ],
-                                    ),
-                                    Text('${line['quantity']} × ${line['price']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary)),
-                                  ],
+                              const Text('مسار الاعتماد المزدوج', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13)),
+                              const SizedBox(height: 8),
+                              for (final st in stepper)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        st['status'] == 'done'
+                                            ? Icons.check_circle_rounded
+                                            : (st['status'] == 'rejected'
+                                                ? Icons.cancel_rounded
+                                                : (st['status'] == 'active' ? Icons.pending_rounded : Icons.radio_button_unchecked_rounded)),
+                                        size: 18,
+                                        color: st['status'] == 'done'
+                                            ? AppColors.success
+                                            : (st['status'] == 'rejected'
+                                                ? AppColors.error
+                                                : (st['status'] == 'active' ? AppColors.info : AppColors.textMuted)),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          '${st['title']} — ${st['actor']}',
+                                          style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              Text('${line['total']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13.5, color: AppColors.primary)),
                             ],
                           ),
-                        );
-                      },
-                    ),
-            ),
-            const Divider(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('إجمالي قيمة الأمر:', style: TextStyle(fontFamily: 'Cairo', fontSize: 15, fontWeight: FontWeight.bold)),
-                Text('${order['total']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.primary)),
-              ],
-            ),
-            if (!isSaved) ...[
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  IconButton(
-                    style: IconButton.styleFrom(backgroundColor: AppColors.dangerSoft),
-                    icon: const Icon(Icons.delete_outline_rounded, color: AppColors.error),
-                    tooltip: 'حذف المسودة',
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _deleteSale(order['id'] as int);
-                    },
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (isShiftOrder) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _metricBox(
+                                'مبيعات الأمر',
+                                rec?['sales_total'] != null ? '${rec!['sales_total']} ج.م' : 'بانتظار الإدخال',
+                                AppColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _metricBox(
+                                'توريد الخزينة',
+                                order['treasury_amount'] != null ? '${order['treasury_amount']} ج.م' : '—',
+                                AppColors.info,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _metricBox(
+                                'الفرق',
+                                rec?['variance'] != null ? '${rec!['variance']} ج.م' : '—',
+                                varianceState == 'match'
+                                    ? AppColors.success
+                                    : (varianceState == 'deficit' ? AppColors.error : AppColors.warning),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (order['manager_notes'] != null && order['manager_notes'].toString().trim().isNotEmpty) ...[
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.warningSoft,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            'ملاحظات مدير المبيعات:\n${order['manager_notes']}',
+                            style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (items.isNotEmpty) ...[
+                        const Text('الأصناف المباعة', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
+                        const SizedBox(height: 6),
+                        for (final line in items)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(color: AppColors.surfaceMuted, borderRadius: BorderRadius.circular(12)),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(line['product']?['name']?.toString() ?? line['product_name']?.toString() ?? '', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13)),
+                                      Text('${line['quantity']} × ${line['price']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary)),
+                                    ],
+                                  ),
+                                ),
+                                Text('${line['total']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, color: AppColors.primary)),
+                              ],
+                            ),
+                          ),
+                      ],
+                      if (paidTickets.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text('فواتير نقطة البيع (${paidTickets.length})', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
+                        const SizedBox(height: 6),
+                        for (final t in paidTickets)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(border: Border.all(color: AppColors.border), borderRadius: BorderRadius.circular(10)),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '#${t['sale_id']} • ${t['order_type_display']} • ${t['payment_display']}',
+                                    style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                Text('${t['total']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, color: AppColors.primary)),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.edit_outlined, size: 18),
-                      label: const Text('تعديل'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _showSaleFormSheet(existing: order);
-                      },
+                ),
+                const Divider(height: 18),
+                if (isShiftOrder && isSalesMgr && !isFinalized) ...[
+                  if (!cashInDone)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'بانتظار اعتماد الخزينة لأمر التوريد #${order['cash_in_id']} قبل التأكيد النهائي.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.warning),
+                      ),
                     ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (source == 'manual_shift' && rec?['cash_in'] is Map<String, dynamic>)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.edit_note_rounded, size: 18),
+                          label: const Text('تسجيل/تعديل المبيعات'),
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            _showManualShiftEntrySheet(
+                              cashIn: rec!['cash_in'] as Map<String, dynamic>,
+                              salesOrder: order,
+                            );
+                          },
+                        ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(foregroundColor: AppColors.error),
+                        icon: const Icon(Icons.block_rounded, size: 18),
+                        label: const Text('رفض / مراجعة'),
+                        onPressed: managerReject,
+                      ),
+                      if (cashInDone && (source != 'manual_shift' || order['declared_sales_total'] != null))
+                        FilledButton.icon(
+                          icon: const Icon(Icons.verified_rounded, size: 18),
+                          label: const Text('تأكيد واعتماد نهائي'),
+                          onPressed: managerConfirm,
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
-                      label: const Text('اعتماد'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _confirmSale(order['id'] as int);
-                      },
-                    ),
+                ] else if (!isShiftOrder && order['is_saved'] != true) ...[
+                  Row(
+                    children: [
+                      IconButton(
+                        style: IconButton.styleFrom(backgroundColor: AppColors.dangerSoft),
+                        icon: const Icon(Icons.delete_outline_rounded, color: AppColors.error),
+                        tooltip: 'حذف المسودة',
+                        onPressed: () {
+                          Navigator.pop(sheetCtx);
+                          _deleteSale(order['id'] as int);
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          label: const Text('تعديل'),
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            _showSaleFormSheet(existing: order);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
+                          label: const Text('اعتماد'),
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            _confirmSale(order['id'] as int);
+                          },
+                        ),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-            ],
-          ],
-        ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _metricBox(String label, String value, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceMuted,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          Text(label, style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textSecondary)),
+          const SizedBox(height: 2),
+          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontFamily: 'Cairo', fontSize: 13.5, fontWeight: FontWeight.w800, color: color)),
+        ],
       ),
     );
   }
@@ -384,14 +1034,14 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
                 await _api.post('/api/v1/sales/create/', idempotencyKey: _uuid.v4(), body: payload);
               }
               if (!mounted) return;
-              Navigator.pop(sheetCtx);
+              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
               AppFeedback.showSuccess(
                 context,
                 action == 'confirm' ? 'تم حفظ واعتماد أمر البيع بنجاح' : 'تم حفظ أمر البيع كمسودة بنجاح',
               );
-              await _loadSales();
+              await _loadCurrentTab();
             } catch (e) {
-              if (updatedFirst) _loadSales();
+              if (updatedFirst) _loadCurrentTab();
               if (ctx.mounted) {
                 setSheetState(() { isSubmitting = false; formError = e.toString(); });
               }
@@ -425,7 +1075,7 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
                   if (branches.isNotEmpty)
                     DropdownButtonFormField<int>(
                       isExpanded: true,
-                      value: branches.any((b) => b.id == selectedBranch) ? selectedBranch : branches.first.id,
+                      initialValue: branches.any((b) => b.id == selectedBranch) ? selectedBranch : branches.first.id,
                       decoration: const InputDecoration(labelText: 'فرع البيع *', isDense: true),
                       items: branches.map((b) => DropdownMenuItem(value: b.id, child: Text(b.name, style: const TextStyle(fontFamily: 'Cairo')))).toList(),
                       onChanged: (val) => setSheetState(() => selectedBranch = val),
@@ -595,41 +1245,42 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final canCreate = auth.allowsAny(const ['sell', 'mobile_app_download']);
+    final isSalesMgr = _isSalesManager(auth);
     final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
-    final filtered = _salesOrders.where((order) {
-      final id = (order['id'] ?? '').toString();
-      final branch = (order['branch_name'] ?? '').toString().toLowerCase();
-      final q = _searchQuery.toLowerCase();
-      return q.isEmpty || id.contains(q) || branch.contains(q);
-    }).toList();
+    final showNonPosTab = _tabController.index == 2 && isSalesMgr;
 
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text('سجل وأوامر المبيعات'),
+        title: const Text('أوامر البيع واعتماد الفروع'),
         bottom: TabBar(
           controller: _tabController,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
           labelColor: AppColors.primary,
           unselectedLabelColor: AppColors.textSecondary,
           indicatorColor: AppColors.primary,
-          labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 13),
-          tabs: const [
-            Tab(text: 'الكل'),
-            Tab(text: 'المسودات المعلقة'),
-            Tab(text: 'المعتمدة'),
+          labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 12.5),
+          tabs: [
+            for (final (key, label) in _tabs)
+              Tab(
+                text: _tabCounts[key] != null ? '$label (${_tabCounts[key]})' : label,
+              ),
           ],
         ),
         actions: [
-          IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'تحديث', onPressed: _loadSales),
+          IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'تحديث', onPressed: _loadCurrentTab),
         ],
       ),
-      floatingActionButton: canCreate ? FloatingActionButton.extended(
-        backgroundColor: AppColors.primary,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('أمر بيع جديد', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
-        onPressed: () => _showSaleFormSheet(),
-      ) : null,
+      floatingActionButton: canCreate
+          ? FloatingActionButton.extended(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('أمر بيع جديد', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold)),
+              onPressed: () => _showSaleFormSheet(),
+            )
+          : null,
       body: Column(
         children: [
           Container(
@@ -639,17 +1290,20 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
               children: [
                 TextField(
                   decoration: const InputDecoration(
-                    hintText: 'ابحث برقم الأمر أو اسم الفرع...',
+                    hintText: 'ابحث برقم الأمر أو الفرع أو الكاشير...',
                     prefixIcon: Icon(Icons.search_rounded, color: AppColors.primary, size: 22),
                     isDense: true,
                   ),
-                  onChanged: (val) => setState(() => _searchQuery = val),
+                  onChanged: (val) {
+                    _searchQuery = val;
+                    _loadCurrentTab();
+                  },
                 ),
                 if (branches.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<int?>(
                     isExpanded: true,
-                    value: branches.any((b) => b.id == _selectedBranchId) ? _selectedBranchId : null,
+                    initialValue: branches.any((b) => b.id == _selectedBranchId) ? _selectedBranchId : null,
                     decoration: const InputDecoration(labelText: 'تصفية حسب الفرع', isDense: true),
                     items: [
                       const DropdownMenuItem<int?>(value: null, child: Text('كل الفروع', style: TextStyle(fontFamily: 'Cairo'))),
@@ -657,8 +1311,38 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
                     ],
                     onChanged: (val) {
                       setState(() => _selectedBranchId = val);
-                      _loadSales();
+                      _loadCurrentTab();
                     },
+                  ),
+                ],
+                if (showNonPosTab) ...[
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final (key, label) in const [
+                          ('all', 'الكل'),
+                          ('needs_entry', 'تحتاج إدخال'),
+                          ('pending_confirm', 'بانتظار التأكيد'),
+                          ('awaiting_treasury', 'بانتظار الخزينة'),
+                          ('confirmed', 'مؤكدة'),
+                        ]) ...[
+                          FilterChip(
+                            selected: _nonPosFilter == key,
+                            label: Text(
+                              _nonPosCounts[key] != null ? '$label (${_nonPosCounts[key]})' : label,
+                              style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, fontWeight: FontWeight.bold),
+                            ),
+                            onSelected: (_) {
+                              setState(() => _nonPosFilter = key);
+                              _loadNonPosShifts();
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                      ],
+                    ),
                   ),
                 ],
               ],
@@ -669,90 +1353,175 @@ class _SalesScreenState extends State<SalesScreen> with SingleTickerProviderStat
             child: _isLoading
                 ? const AppLoadingView(message: 'جاري تحميل أوامر البيع...')
                 : _error != null
-                    ? AppErrorView(message: _error!, onRetry: _loadSales)
-                    : filtered.isEmpty
-                        ? AppEmptyView(
-                            title: 'لا توجد أوامر بيع مطابقة',
-                            actionLabel: 'إنشاء أمر بيع',
-                            onAction: canCreate ? () => _showSaleFormSheet() : null,
-                          )
-                        : RefreshIndicator(
-                            onRefresh: _loadSales,
-                            child: ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
-                              itemCount: filtered.length,
-                              separatorBuilder: (_, __) => const SizedBox(height: 10),
-                              itemBuilder: (ctx, i) {
-                                final order = filtered[i];
-                                final isSaved = order['is_saved'] == true;
-                                final itemsCount = (order['items'] as List<dynamic>? ?? []).length;
-                                return InkWell(
-                                  borderRadius: BorderRadius.circular(16),
-                                  onTap: () => _showOrderDetailSheet(order),
-                                  child: Container(
-                                    padding: const EdgeInsets.all(15),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(16),
-                                      border: Border.all(color: AppColors.border),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: isSaved ? AppColors.primaryLight : AppColors.warningSoft,
-                                            borderRadius: BorderRadius.circular(12),
-                                          ),
-                                          child: Icon(
-                                            isSaved ? Icons.check_circle_outline_rounded : Icons.pending_actions_rounded,
-                                            color: isSaved ? AppColors.primary : AppColors.warning,
-                                            size: 22,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'أمر بيع #${order['id']} • ${order['branch_name'] ?? ''}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(fontFamily: 'Cairo', fontSize: 14, fontWeight: FontWeight.bold),
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                '${order['date'] ?? ''} • $itemsCount بند',
-                                                style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
-                                          children: [
-                                            Text(
-                                              '${order['total']} ج.م',
-                                              style: const TextStyle(fontFamily: 'Cairo', fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.primary),
-                                            ),
-                                            const SizedBox(height: 3),
-                                            AppStatusBadge(
-                                              label: isSaved ? 'معتمد' : 'مسودة',
-                                              color: isSaved ? AppColors.success : AppColors.warning,
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
+                    ? AppErrorView(message: _error!, onRetry: _loadCurrentTab)
+                    : showNonPosTab
+                        ? _buildNonPosList()
+                        : _buildOrdersList(canCreate),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildNonPosList() {
+    if (_nonPosRows.isEmpty) {
+      return const AppEmptyView(title: 'لا توجد ورديات فروع بدون POS مطابقة');
+    }
+    return RefreshIndicator(
+      onRefresh: _loadNonPosShifts,
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+        itemCount: _nonPosRows.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        itemBuilder: (ctx, i) {
+          final row = _nonPosRows[i];
+          final ci = (row['cash_in'] as Map<String, dynamic>?) ?? {};
+          final order = row['sales_order'] as Map<String, dynamic>?;
+          final ciDone = ci['is_done'] == true;
+          final isFinalized = order != null &&
+              (order['workflow_status'] == 'confirmed' || order['workflow_status'] == 'discrepancy');
+          return Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'توريد #${ci['id']} • ${ci['branch_name'] ?? ''}',
+                        style: const TextStyle(fontFamily: 'Cairo', fontSize: 14, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    AppStatusBadge(
+                      label: ciDone ? 'الخزينة: معتمد' : 'الخزينة: معلق',
+                      color: ciDone ? AppColors.success : AppColors.warning,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${ci['date'] ?? ''} • ${ci['shift_display'] ?? ''} • الكاشير: ${ci['cashier_name'] ?? '—'}',
+                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('توريد الخزينة: ${ci['real_amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.info)),
+                    Text(
+                      order?['declared_sales_total'] != null ? 'المبيعات: ${order!['declared_sales_total']} ج.م' : 'لم يُسجل رقم المبيعات',
+                      style: const TextStyle(fontFamily: 'Cairo', fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (isFinalized)
+                  OutlinedButton(
+                    onPressed: () => _showOrderDetailSheet(order),
+                    child: const Text('عرض تفاصيل المطابقة'),
+                  )
+                else
+                  FilledButton.icon(
+                    icon: const Icon(Icons.edit_note_rounded, size: 18),
+                    label: const Text('تسجيل / تأكيد المبيعات'),
+                    onPressed: () => _showManualShiftEntrySheet(cashIn: ci, salesOrder: order),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildOrdersList(bool canCreate) {
+    if (_salesOrders.isEmpty) {
+      return AppEmptyView(
+        title: 'لا توجد أوامر بيع مطابقة',
+        actionLabel: canCreate ? 'إنشاء أمر بيع' : null,
+        onAction: canCreate ? () => _showSaleFormSheet() : null,
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _loadSales,
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+        itemCount: _salesOrders.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        itemBuilder: (ctx, i) {
+          final order = _salesOrders[i];
+          final workflowStatus = order['workflow_status']?.toString() ?? 'draft';
+          final cashInDone = order['cash_in_done'] == true;
+          final hasCashIn = order['cash_in_id'] != null;
+          final statusColor = _workflowColor(workflowStatus);
+          final salesValue = order['declared_sales_total'] ?? order['total'];
+
+          return InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _showOrderDetailSheet(order),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'أمر بيع #${order['id']} • ${order['branch_name'] ?? ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontFamily: 'Cairo', fontSize: 14, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      Text(
+                        salesValue != null ? '$salesValue ج.م' : 'بانتظار الإدخال',
+                        style: const TextStyle(fontFamily: 'Cairo', fontSize: 14.5, fontWeight: FontWeight.w800, color: AppColors.primary),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${order['source_display'] ?? ''} • ${order['operational_date'] ?? order['date'] ?? ''}${order['shift_display'] != null && order['shift_display'].toString().isNotEmpty ? ' • ${order['shift_display']}' : ''}',
+                    style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (hasCashIn)
+                        AppStatusBadge(
+                          label: cashInDone ? 'الخزينة: معتمد' : 'الخزينة: معلق',
+                          color: cashInDone ? AppColors.success : AppColors.warning,
+                        ),
+                      AppStatusBadge(
+                        label: order['workflow_status_display']?.toString() ?? '',
+                        color: statusColor,
+                      ),
+                      if (hasCashIn && order['variance_amount'] != null && (double.tryParse(order['variance_amount'].toString()) ?? 0).abs() > 0.001)
+                        AppStatusBadge(
+                          label: 'فرق: ${order['variance_amount']} ج.م',
+                          color: (double.tryParse(order['variance_amount'].toString()) ?? 0) < 0 ? AppColors.error : AppColors.info,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

@@ -125,6 +125,8 @@ class MobileRouter {
       // Sales
       case 'selling_orders':
         return const SalesScreen();
+      case 'non_pos_shifts':
+        return const SalesScreen(initialTab: 2);
       case 'sell':
         return const SalesScreen(openCreate: true);
 
