@@ -224,6 +224,16 @@ class MobileRouter {
         return const ReportsHubScreen(initialTab: 2);
       case 'indirectCost':
         return const ReportsHubScreen(initialTab: 3);
+      case 'branch_costs':
+        return _ErpWebReport(
+          title: item.title,
+          path: href.isEmpty ? '/factory/costs/branches/' : href,
+        );
+      case 'cost_settings':
+        return _ErpWebReport(
+          title: item.title,
+          path: href.isEmpty ? '/factory/costs/settings/' : href,
+        );
 
       // Administration & Settings
       case 'users':

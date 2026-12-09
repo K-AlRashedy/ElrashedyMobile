@@ -90,6 +90,8 @@ void main() {
       'branch_reports',
       'costanalysis',
       'indirectCost',
+      'branch_costs',
+      'cost_settings',
       'complete',
       'not_complete',
       'RMproducts',
