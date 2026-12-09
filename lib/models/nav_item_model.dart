@@ -120,6 +120,12 @@ IconData _resolveFaIcon(String faName) {
       return Icons.outbox_rounded;
     case 'arrow-right-to-bracket':
       return Icons.move_to_inbox_rounded;
+    case 'utensils':
+      return Icons.restaurant_menu_rounded;
+    case 'sliders':
+      return Icons.tune_rounded;
+    case 'book-open':
+      return Icons.menu_book_rounded;
     default:
       return Icons.dashboard_customize_rounded;
   }

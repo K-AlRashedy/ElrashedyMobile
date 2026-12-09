@@ -21,10 +21,12 @@ import '../../screens/manufacturing/manufacturing_screen.dart';
 import '../../screens/orders/create_order_screen.dart';
 import '../../screens/orders/order_collection_screen.dart';
 import '../../screens/orders/orders_list_screen.dart';
+import '../../screens/products/jpr_components_screen.dart';
 import '../../screens/products/products_catalog_screen.dart';
 import '../../screens/reports/reports_hub_screen.dart';
 import '../../screens/safe/safe_screen.dart';
 import '../../screens/sales/sales_screen.dart';
+import '../../screens/settings/jpr_settings_screen.dart';
 import '../../screens/settings/settings_screen.dart';
 import '../../screens/stock/stock_screen.dart';
 import '../../screens/suppliers/suppliers_screen.dart';
@@ -92,6 +94,10 @@ class MobileRouter {
       case 'add_menu_section':
         return const ProductsCatalogScreen(
             initialTab: 4, initialAction: 'add_section');
+      case 'jpr_components':
+        return const JprComponentsScreen();
+      case 'jpr_settings':
+        return const JprSettingsScreen();
 
       // Master Data: Units, Branches, Store Types, Chart of Accounts
       case 'units':

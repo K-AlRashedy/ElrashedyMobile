@@ -817,6 +817,11 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
                           label: 'BOM/إنتاج',
                           color: AppColors.accentPurple,
                         ),
+                      if (p['is_jpr'] == true)
+                        const AppStatusBadge(
+                          label: 'JPR',
+                          color: AppColors.primary,
+                        ),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -1026,6 +1031,7 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
   late bool _isFactoryUsed;
   late bool _isShopUsed;
   late bool _isExchange;
+  late bool _isJpr;
   late bool _isTransformer;
   late bool _isParent;
 
@@ -1073,6 +1079,7 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
     _isFactoryUsed = e?['is_factory_used'] == true;
     _isShopUsed = e?['is_shop_used'] == true;
     _isExchange = e?['is_exchange'] == true;
+    _isJpr = e?['is_jpr'] == true;
     _isTransformer = e?['is_transformer'] == true;
     _isParent = e?['is_parent'] == true;
   }
@@ -1171,6 +1178,7 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
       'is_factory_used': _isFactoryUsed,
       'is_shop_used': _isShopUsed,
       'is_exchange': _isExchange,
+      'is_jpr': _isJpr,
       'is_transformer': _isTransformer,
       'is_parent': _isParent,
       'parent_id': _isTransformer ? _selectedParentId : null,
@@ -1459,6 +1467,8 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
                       (v) => setState(() => _isShopUsed = v)),
                   _flagChip('قابل للصرف/الطلب', _isExchange,
                       (v) => setState(() => _isExchange = v)),
+                  _flagChip('صنف جي بي ار (JPR)', _isJpr,
+                      (v) => setState(() => _isJpr = v)),
                   _flagChip('صنف رئيسي (Parent)', _isParent,
                       (v) => setState(() => _isParent = v)),
                   if (widget.canChooseParent) _flagChip('صنف محوّل/تابع', _isTransformer,
@@ -1900,6 +1910,11 @@ class _ProductDetailBomSheetState extends State<_ProductDetailBomSheet> {
                                 const AppStatusBadge(
                                   label: 'صنف إنتاجي',
                                   color: AppColors.accentPurple,
+                                ),
+                              if (_detail['is_jpr'] == true)
+                                const AppStatusBadge(
+                                  label: 'صنف JPR',
+                                  color: AppColors.primary,
                                 ),
                             ],
                           ),

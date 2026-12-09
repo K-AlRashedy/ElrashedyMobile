@@ -43,6 +43,12 @@ class AuthProvider extends ChangeNotifier {
   bool hasPermission(String codename) =>
       _user?.isSuperuser == true || _permissions.contains('factory.$codename');
   bool get isOwner => _user?.isOwner == true || _user?.isSuperuser == true;
+  bool get canAccessJprComponents =>
+      _user?.canAccessJprComponents == true || _user?.isSuperuser == true;
+  bool get canManageJprSettings =>
+      _user?.canManageJprSettings == true ||
+      isOwner ||
+      hasPermission('change_branches');
   List<BranchModel> get userBranches => _userBranches;
   List<BranchModel> get allBranches => _allBranches.isNotEmpty ? _allBranches : _userBranches;
   bool get isAuthenticated => _token != null && _user != null;
@@ -138,6 +144,12 @@ class AuthProvider extends ChangeNotifier {
       groups,
       canOpen: (item) {
         if (item.url == 'executive_accounts' && !isOwner) {
+          return false;
+        }
+        if (item.url == 'jpr_components' && !canAccessJprComponents) {
+          return false;
+        }
+        if (item.url == 'jpr_settings' && !canManageJprSettings) {
           return false;
         }
         final permission = protectedDestinations[item.url];
