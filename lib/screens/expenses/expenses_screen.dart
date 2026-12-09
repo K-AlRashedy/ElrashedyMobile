@@ -400,7 +400,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final canCreate = auth.allows('addexpense');
-    final canDelete = (auth.user?.isSuperuser == true) || auth.hasPermission('delete_cashinexpense');
+    final canDelete = auth.isOwner &&
+        ((auth.user?.isSuperuser == true) || auth.hasPermission('delete_cashinexpense'));
     final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
     final normQ = _normalizeArabic(_searchCtrl.text);
     final visibleExpenses = normQ.isEmpty
