@@ -43,7 +43,9 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
   bool _isLoadingShifts = true;
   String? _shiftsError;
   String _shiftFilter = 'pending'; // pending | done | all
-  int? _selectedBranchId;
+  Set<int> _selectedBranchIds = {};
+  DateTimeRange? _shiftRange;
+  ApiCancelToken? _shiftCancelToken;
 
   List<Map<String, dynamic>> _advances = [];
   bool _isLoadingAdvances = false;
@@ -236,15 +238,21 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
 
   Future<void> _loadShifts() async {
     if (!mounted || _createShiftOnly || !_canViewShifts) return;
+    _shiftCancelToken?.cancel();
+    final token = ApiCancelToken();
+    _shiftCancelToken = token;
     setState(() { _isLoadingShifts = true; _shiftsError = null; });
     try {
       final params = <String, dynamic>{
         'page_size': '100',
         if (_shiftFilter == 'pending') 'pending': 'true',
         if (_shiftFilter == 'done') 'done': 'true',
-        if (_selectedBranchId != null) 'branch_id': _selectedBranchId.toString(),
+        if (_selectedBranchIds.isNotEmpty) 'branch_ids': _selectedBranchIds.toList(),
+        if (_shiftRange != null) 'start_date': _shiftRange!.start.toIso8601String().split('T').first,
+        if (_shiftRange != null) 'end_date': _shiftRange!.end.toIso8601String().split('T').first,
       };
-      final res = await _api.get('/api/v1/treasury/shifts/', queryParams: params);
+      final res = await _api.get('/api/v1/treasury/shifts/', queryParams: params, cancelToken: token);
+      if (token.isCancelled) return;
       if (res is Map<String, dynamic> && mounted) {
         setState(() {
           _shiftsList = _mapList(res['results']);
@@ -252,6 +260,7 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
         });
       }
     } catch (e) {
+      if (token.isCancelled) return;
       if (mounted) setState(() { _shiftsError = e.toString(); _isLoadingShifts = false; });
     }
   }
@@ -746,6 +755,78 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           final sysTotal = numOf(totalSystemCtrl);
           final hasDeficit = computedReal + 0.001 < sysTotal;
 
+          Future<void> submitShift(bool approve) async {
+            if (submitting || hasDeficit || selectedBranch == null) return;
+            if (approve) {
+              final confirmed = await AppConfirmDialog.show(ctx,
+                title: 'حفظ واعتماد الوردية؟',
+                message: 'سيتم حفظ التعديلات وترحيل الوردية إلى الخزائن.',
+                confirmLabel: 'حفظ واعتماد',
+              );
+              if (!confirmed || !ctx.mounted) return;
+            }
+                              setSheetState(() { submitting = true; formError = null; });
+                              final payload = <String, dynamic>{
+                                if (approve) 'approve_after_save': true,
+                                'branch_id': selectedBranch,
+                                'shift': selectedShift,
+                                'date': dateCtrl.text.trim(),
+                                'total_amount': numOf(totalSystemCtrl).toStringAsFixed(2),
+                                'real_amount': computedReal.toStringAsFixed(2),
+                                'cash': numOf(cashCtrl).toStringAsFixed(2),
+                                'insta': numOf(instaCtrl).toStringAsFixed(2),
+                                'vodafone': numOf(vodafoneCtrl).toStringAsFixed(2),
+                                'visa': numOf(visaCtrl).toStringAsFixed(2),
+                                'returns': numOf(returnsCtrl).toStringAsFixed(2),
+                                'delivery_commission': numOf(deliveryCommCtrl).toStringAsFixed(2),
+                                'notes': notesCtrl.text.trim(),
+                                'expenses': childExpenses
+                                    .map((e) => {
+                                          'account_id': e['account_id'],
+                                          'amount': e['amount'],
+                                          'reason': e['reason'] ?? '',
+                                          'beneficiary_branch_id': e['beneficiary_branch_id'] ?? selectedBranch,
+                                        })
+                                    .toList(),
+                                'supplier_payments': childSuppliers
+                                    .map((s) => {
+                                          'supplier_id': s['supplier_id'],
+                                          if (s['bill_id'] != null) 'bill_id': s['bill_id'],
+                                          'amount': s['amount'],
+                                          'notes': s['notes'] ?? '',
+                                        })
+                                    .toList(),
+                                'employee_advances': childAdvances
+                                    .map((a) => {
+                                          'employee_id': a['employee_id'],
+                                          'amount': a['amount'],
+                                          'notes': a['notes'] ?? '',
+                                        })
+                                    .toList(),
+                                'executive_transfers': childExecutives
+                                    .map((t) => {
+                                          'owner_id': t['owner_id'],
+                                          'amount': t['amount'],
+                                          'notes': t['notes'] ?? '',
+                                        })
+                                    .toList(),
+                              };
+                              try {
+                                if (isEdit) {
+                                  await _api.post('/api/v1/treasury/shifts/${existing['id']}/update/', idempotencyKey: _uuid.v4(), body: payload);
+                                } else {
+                                  await _api.post('/api/v1/treasury/shifts/create/', idempotencyKey: _uuid.v4(), body: payload);
+                                }
+                                if (!mounted || !sheetCtx.mounted || !route.isCurrent) return;
+                                Navigator.pop(sheetCtx);
+                                AppFeedback.showSuccess(context, approve ? 'تم حفظ واعتماد الوردية' : isEdit ? 'تم تحديث التوريد بنجاح' : 'تم تسجيل توريد الوردية بنجاح');
+                                await _loadShifts();
+                              } catch (e) {
+                                if (ctx.mounted) setSheetState(() { submitting = false; formError = e.toString(); });
+                              }
+          }
+
+
           return Padding(
             padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
             child: Container(
@@ -1170,72 +1251,18 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                     ),
                     const SizedBox(height: 14),
                     FilledButton(
-                      onPressed: submitting || hasDeficit || selectedBranch == null
-                          ? null
-                          : () async {
-                              setSheetState(() { submitting = true; formError = null; });
-                              final payload = <String, dynamic>{
-                                'branch_id': selectedBranch,
-                                'shift': selectedShift,
-                                'date': dateCtrl.text.trim(),
-                                'total_amount': numOf(totalSystemCtrl).toStringAsFixed(2),
-                                'real_amount': computedReal.toStringAsFixed(2),
-                                'cash': numOf(cashCtrl).toStringAsFixed(2),
-                                'insta': numOf(instaCtrl).toStringAsFixed(2),
-                                'vodafone': numOf(vodafoneCtrl).toStringAsFixed(2),
-                                'visa': numOf(visaCtrl).toStringAsFixed(2),
-                                'returns': numOf(returnsCtrl).toStringAsFixed(2),
-                                'delivery_commission': numOf(deliveryCommCtrl).toStringAsFixed(2),
-                                'notes': notesCtrl.text.trim(),
-                                'expenses': childExpenses
-                                    .map((e) => {
-                                          'account_id': e['account_id'],
-                                          'amount': e['amount'],
-                                          'reason': e['reason'] ?? '',
-                                          'beneficiary_branch_id': e['beneficiary_branch_id'] ?? selectedBranch,
-                                        })
-                                    .toList(),
-                                'supplier_payments': childSuppliers
-                                    .map((s) => {
-                                          'supplier_id': s['supplier_id'],
-                                          if (s['bill_id'] != null) 'bill_id': s['bill_id'],
-                                          'amount': s['amount'],
-                                          'notes': s['notes'] ?? '',
-                                        })
-                                    .toList(),
-                                'employee_advances': childAdvances
-                                    .map((a) => {
-                                          'employee_id': a['employee_id'],
-                                          'amount': a['amount'],
-                                          'notes': a['notes'] ?? '',
-                                        })
-                                    .toList(),
-                                'executive_transfers': childExecutives
-                                    .map((t) => {
-                                          'owner_id': t['owner_id'],
-                                          'amount': t['amount'],
-                                          'notes': t['notes'] ?? '',
-                                        })
-                                    .toList(),
-                              };
-                              try {
-                                if (isEdit) {
-                                  await _api.post('/api/v1/treasury/shifts/${existing['id']}/update/', idempotencyKey: _uuid.v4(), body: payload);
-                                } else {
-                                  await _api.post('/api/v1/treasury/shifts/create/', idempotencyKey: _uuid.v4(), body: payload);
-                                }
-                                if (!mounted || !sheetCtx.mounted || !route.isCurrent) return;
-                                Navigator.pop(sheetCtx);
-                                AppFeedback.showSuccess(context, isEdit ? 'تم تحديث التوريد بنجاح' : 'تم تسجيل توريد الوردية بنجاح');
-                                await _loadShifts();
-                              } catch (e) {
-                                if (ctx.mounted) setSheetState(() { submitting = false; formError = e.toString(); });
-                              }
-                            },
+                      onPressed: submitting || hasDeficit || selectedBranch == null ? null : () => submitShift(false),
                       child: submitting
                           ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                           : Text(isEdit ? 'حفظ التعديلات' : 'إرسال أمر التوريد'),
                     ),
+                    if (isEdit) ...[
+                      const SizedBox(height: 8),
+                      FilledButton.icon(
+                        onPressed: submitting || hasDeficit || selectedBranch == null ? null : () => submitShift(true),
+                        icon: const Icon(Icons.verified_rounded), label: const Text('حفظ واعتماد الوردية'),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1611,6 +1638,55 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
     );
   }
 
+  Future<void> _pickShiftBranches() async {
+    final selected = Set<int>.from(_selectedBranchIds);
+    String query = '';
+    final result = await showDialog<Set<int>>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(builder: (ctx, update) {
+        final options = _optBranches.where((b) =>
+          _normalizeArabic(b['name'].toString()).contains(_normalizeArabic(query))).toList();
+        return AlertDialog(
+          title: const Text('اختيار الفروع'),
+          content: SizedBox(
+            width: 420, height: 360,
+            child: Column(children: [
+              TextField(onChanged: (v) => update(() => query = v),
+                decoration: const InputDecoration(hintText: 'ابحث عن فرع', prefixIcon: Icon(Icons.search))),
+              Expanded(child: ListView(children: [
+                for (final b in options) CheckboxListTile(
+                  value: selected.contains(b['id']),
+                  title: Text(b['name'].toString()),
+                  onChanged: (v) => update(() {
+                    if (v == true) { selected.add(b['id'] as int); }
+                    else { selected.remove(b['id']); }
+                  }),
+                ),
+              ])),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => update(selected.clear), child: const Text('كل الفروع')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, selected), child: const Text('تطبيق')),
+          ],
+        );
+      }),
+    );
+    if (result == null || !mounted) return;
+    setState(() => _selectedBranchIds = result);
+    await _loadShifts();
+  }
+
+  Future<void> _pickShiftRange() async {
+    final result = await showDateRangePicker(
+      context: context, firstDate: DateTime(2000), lastDate: DateTime(2100),
+      initialDateRange: _shiftRange,
+    );
+    if (result == null || !mounted) return;
+    setState(() => _shiftRange = result);
+    await _loadShifts();
+  }
+
   Widget _buildShiftsTab() {
     return Column(
       children: [
@@ -1639,22 +1715,24 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                   ],
                 ),
               ),
-              if (_optBranches.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                DropdownButtonFormField<int?>(
-                  isExpanded: true,
-                  value: _optBranches.any((b) => b['id'] == _selectedBranchId) ? _selectedBranchId : null,
-                  decoration: const InputDecoration(labelText: 'تصفية حسب الفرع', isDense: true),
-                  items: [
-                    const DropdownMenuItem<int?>(value: null, child: Text('كل الفروع', style: TextStyle(fontFamily: 'Cairo'))),
-                    ..._optBranches.map((b) => DropdownMenuItem<int?>(value: b['id'] as int, child: Text('${b['name']}', style: const TextStyle(fontFamily: 'Cairo')))),
-                  ],
-                  onChanged: (val) {
-                    setState(() => _selectedBranchId = val);
-                    _loadShifts();
-                  },
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _pickShiftBranches,
+                icon: const Icon(Icons.store_outlined),
+                label: Text(_selectedBranchIds.isEmpty ? 'كل الفروع المصرح بها' : 'الفروع المختارة (' + _selectedBranchIds.length.toString() + ')'),
+              ),
+              Row(children: [
+                Expanded(child: OutlinedButton.icon(
+                  onPressed: _pickShiftRange, icon: const Icon(Icons.date_range_outlined),
+                  label: Text(_shiftRange == null ? 'الفترة من إلى' :
+                    _shiftRange!.start.toIso8601String().split('T').first + ' — ' + _shiftRange!.end.toIso8601String().split('T').first,
+                    overflow: TextOverflow.ellipsis),
+                )),
+                if (_shiftRange != null) IconButton(
+                  tooltip: 'مسح الفترة', icon: const Icon(Icons.clear),
+                  onPressed: () { setState(() => _shiftRange = null); _loadShifts(); },
                 ),
-              ],
+              ]),
             ],
           ),
         ),
