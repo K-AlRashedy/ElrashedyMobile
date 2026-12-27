@@ -199,6 +199,168 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     ).whenComplete(searchCtrl.dispose);
   }
 
+  Future<String?> _showMaterialRequestDialog(
+    BuildContext context, {
+    required int branchId,
+    required List<Map<String, dynamic>> items,
+    required List<Map<String, dynamic>> shortages,
+    required List<Map<String, dynamic>> warehouses,
+  }) {
+    final api = _api;
+    int? warehouseId = warehouses.length == 1 ? warehouses.single['id'] as int : null;
+    final quantities = <int, double>{
+      for (final material in shortages)
+        material['component_id'] as int: (material['planned_quantity'] as num).toDouble(),
+    };
+    final selected = quantities.keys.toSet();
+    String? requestKey;
+    String? error;
+    bool saving = false;
+
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> save() async {
+            if (saving || warehouseId == null || selected.isEmpty) return;
+            setDialogState(() {
+              saving = true;
+              error = null;
+            });
+            try {
+              final response = await api.post(
+                '/api/v1/manufacturing/material-request-draft/',
+                idempotencyKey: requestKey ??= _uuid.v4(),
+                body: {
+                  'branch_id': branchId,
+                  'items': items,
+                  'warehouse_id': warehouseId,
+                  'materials': [
+                    for (final id in quantities.keys)
+                      if (selected.contains(id))
+                        {
+                          'product_id': id,
+                          'quantity': AppNumericKeypadSheet.formatNumber(quantities[id]!),
+                        },
+                  ],
+                },
+              );
+              if (response is! Map<String, dynamic> || response['ok'] != true || response['draft_id'] == null) {
+                throw ApiException('تعذر إنشاء مسودة طلب الخامات.');
+              }
+              if (ctx.mounted) Navigator.pop(dialogContext, response['draft_id'].toString());
+            } catch (e) {
+              if (ctx.mounted) {
+                setDialogState(() {
+                  saving = false;
+                  error = e.toString();
+                });
+              }
+            }
+          }
+
+          return PopScope(
+            canPop: !saving,
+            child: AlertDialog(
+              scrollable: true,
+              title: const Text('إنشاء مسودة طلب خامات'),
+              content: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('اختر المخزن المصدر والخامات التي تريد طلبها.'),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      initialValue: warehouseId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'المخزن المصدر'),
+                      items: warehouses.map((warehouse) => DropdownMenuItem<int>(
+                        value: warehouse['id'] as int,
+                        child: Text('${warehouse['name']}', overflow: TextOverflow.ellipsis),
+                      )).toList(),
+                      onChanged: saving ? null : (value) => setDialogState(() {
+                        warehouseId = value;
+                        requestKey = null;
+                        error = null;
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    for (final material in shortages) ...[
+                      const Divider(height: 1),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: Text('${material['name']}'),
+                              subtitle: Text('مطلوب: ${material['planned_quantity']} · متاح: ${material['available_quantity']} ${material['unit'] ?? ''}'),
+                              value: selected.contains(material['component_id']),
+                              onChanged: saving ? null : (checked) => setDialogState(() {
+                                final id = material['component_id'] as int;
+                                if (checked == true) {
+                                  selected.add(id);
+                                } else {
+                                  selected.remove(id);
+                                }
+                                requestKey = null;
+                                error = null;
+                              }),
+                            ),
+                          ),
+                          OutlinedButton(
+                            onPressed: saving || !selected.contains(material['component_id']) ? null : () async {
+                              final id = material['component_id'] as int;
+                              final value = await FastQuantityDialSheet.show(
+                                ctx,
+                                title: '${material['name']}',
+                                unit: '${material['unit'] ?? 'وحدة'}',
+                                initialValue: quantities[id]!,
+                              );
+                              if (!ctx.mounted || value == null || !value.isFinite || value <= 0) return;
+                              final shortage = (material['planned_quantity'] as num).toDouble();
+                              if (value > shortage) {
+                                setDialogState(() => error = 'الكمية المطلوبة لا يمكن أن تتجاوز احتياج الإنتاج.');
+                                return;
+                              }
+                              if (double.parse(value.toStringAsFixed(3)) != value) {
+                                setDialogState(() => error = 'الحد الأقصى لدقة الكمية ثلاثة أرقام عشرية.');
+                                return;
+                              }
+                              setDialogState(() {
+                                quantities[id] = value;
+                                requestKey = null;
+                                error = null;
+                              });
+                            },
+                            child: Text(AppNumericKeypadSheet.formatNumber(quantities[material['component_id']]!)),
+                          ),
+                        ],
+                      ),
+                    ],
+                    AppInlineError(message: error),
+                    if (saving) const LinearProgressIndicator(),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: saving ? null : () => Navigator.pop(dialogContext), child: const Text('إلغاء')),
+                FilledButton(
+                  onPressed: saving || warehouseId == null || selected.isEmpty ? null : save,
+                  child: const Text('حفظ مسودة الطلب'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _showManufacturingFormSheet({Map<String, dynamic>? existing}) async {
     if (_products.isEmpty) await _loadProductionProducts();
     if (!mounted) return;
@@ -230,42 +392,66 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     int? currentProductId = _products.isNotEmpty ? _products.first['id'] as int? : null;
     final qtyController = TextEditingController(text: '1');
     bool submitting = false;
+    bool importingCollection = false;
     bool previewLoading = false;
     String? formError = _productsError;
+    String? collectionMessage;
+    String? previewError;
     List<Map<String, dynamic>> previewComponents = [];
+    List<Map<String, dynamic>> previewWarehouses = [];
+    bool canCreateMaterialDraft = false;
     bool previewShortage = false;
     String previewCost = '0.00';
+    int previewGeneration = 0;
+    bool initializedPreview = false;
 
-    Future<void> refreshPreview(void Function(void Function()) setSheetState) async {
-      if (items.isEmpty || selectedBranchId == null) {
-        setSheetState(() {
-          previewComponents = [];
-          previewShortage = false;
-          previewCost = '0.00';
-        });
-        return;
-      }
-      setSheetState(() => previewLoading = true);
+    List<Map<String, dynamic>> productionPayload() => [
+      for (final item in items)
+        {
+          'product_id': item['product_id'],
+          'quantity': AppNumericKeypadSheet.formatNumber((item['quantity'] as num).toDouble()),
+        },
+    ];
+
+    Future<void> refreshPreview(BuildContext ctx, StateSetter setSheetState) async {
+      if (!ctx.mounted) return;
+      final generation = ++previewGeneration;
+      final branchId = selectedBranchId;
+      final productionItems = productionPayload();
+      setSheetState(() {
+        previewLoading = productionItems.isNotEmpty && branchId != null;
+        previewError = null;
+        previewComponents = [];
+        previewWarehouses = [];
+        canCreateMaterialDraft = false;
+        previewShortage = false;
+        previewCost = '0.00';
+      });
+      if (!previewLoading) return;
+
       try {
         final res = await _api.post('/api/v1/manufacturing/preview/', body: {
-          'branch_id': selectedBranchId,
-          'items': items
-              .map((i) => {
-                    'product_id': i['product_id'],
-                    'quantity': AppNumericKeypadSheet.formatNumber((i['quantity'] as num).toDouble()),
-                  })
-              .toList(),
+          'branch_id': branchId,
+          'items': productionItems,
         });
-        if (res is Map<String, dynamic> && res['ok'] == true) {
-          setSheetState(() {
-            previewLoading = false;
-            previewComponents = _mapList(res['components']);
-            previewShortage = res['has_shortage'] == true;
-            previewCost = '${res['total_batch_cost'] ?? '0.00'}';
-          });
+        if (!ctx.mounted || generation != previewGeneration) return;
+        if (res is! Map<String, dynamic> || res['ok'] != true) {
+          throw ApiException('تعذر تحميل معاينة الخامات.');
         }
-      } catch (_) {
-        setSheetState(() => previewLoading = false);
+        setSheetState(() {
+          previewLoading = false;
+          previewComponents = _mapList(res['components']);
+          previewWarehouses = _mapList(res['warehouses']).where((warehouse) => warehouse['id'] is int).toList();
+          canCreateMaterialDraft = res['can_create_material_draft'] == true;
+          previewShortage = res['has_shortage'] == true;
+          previewCost = '${res['total_batch_cost'] ?? '0.00'}';
+        });
+      } catch (e) {
+        if (!ctx.mounted || generation != previewGeneration) return;
+        setSheetState(() {
+          previewLoading = false;
+          previewError = e.toString();
+        });
       }
     }
 
@@ -276,14 +462,13 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       builder: (sheetContext) {
-        bool initializedPreview = false;
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             if (!initializedPreview) {
               initializedPreview = true;
               if (items.isNotEmpty) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (ctx.mounted) unawaited(refreshPreview(setSheetState));
+                  unawaited(refreshPreview(ctx, setSheetState));
                 });
               }
             }
@@ -291,6 +476,104 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
             final currentProdLabel = currentProd != null
                 ? '${currentProd['name']} (${currentProd['unit'] ?? ''})'
                 : 'اختر الصنف المصنّع...';
+            final warehouseShortages = previewComponents.where((component) {
+              final shortage = component['planned_quantity'];
+              return component['supply_type'] == 'warehouse' &&
+                  component['component_id'] is int &&
+                  shortage is num && shortage.isFinite && shortage > 0;
+            }).toList();
+
+            Future<void> createMaterialDraft() async {
+              final branchId = selectedBranchId;
+              if (branchId == null || previewLoading || !canCreateMaterialDraft) return;
+              final draftId = await _showMaterialRequestDialog(
+                ctx,
+                branchId: branchId,
+                items: productionPayload(),
+                shortages: warehouseShortages,
+                warehouses: previewWarehouses,
+              );
+              if (mounted && ctx.mounted && draftId != null) {
+                AppFeedback.showSuccess(context, 'تم إنشاء مسودة طلب الخامات #$draftId');
+              }
+            }
+
+            Future<void> importCollection() async {
+              final branchId = selectedBranchId;
+              if (branchId == null || importingCollection || submitting) return;
+              setSheetState(() {
+                importingCollection = true;
+                collectionMessage = null;
+              });
+              try {
+                final response = await _api.get(
+                  '/api/v1/manufacturing/collection-suggestions/',
+                  queryParams: {'branch_id': branchId},
+                );
+                if (!ctx.mounted || branchId != selectedBranchId) return;
+                if (response is! Map<String, dynamic> || response['ok'] != true) {
+                  throw ApiException('تعذر تحميل احتياجات التجميعة العامة.');
+                }
+                final suggestions = <Map<String, dynamic>>[];
+                for (final item in _mapList(response['items'])) {
+                  final quantity = double.tryParse('${item['quantity']}');
+                  if (item['product_id'] is int && quantity != null && quantity.isFinite && quantity > 0) {
+                    suggestions.add({...item, 'quantity': quantity});
+                  }
+                }
+                if (suggestions.isEmpty) {
+                  setSheetState(() => collectionMessage = 'لا توجد احتياجات تصنيع في التجميعة العامة لهذا الفرع.');
+                  return;
+                }
+                final confirmed = await showDialog<bool>(
+                  context: ctx,
+                  builder: (dialogContext) => AlertDialog(
+                    scrollable: true,
+                    title: const Text('استيراد من التجميعة العامة'),
+                    content: SizedBox(
+                      width: 440,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (items.isNotEmpty)
+                            const Text('ستُضاف هذه الكميات إلى الكميات الموجودة في أمر التشغيل.'),
+                          for (final item in suggestions)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('${item['name']}'),
+                              subtitle: Text('${AppNumericKeypadSheet.formatNumber(item['quantity'] as double)} ${item['unit'] ?? ''}'),
+                            ),
+                        ],
+                      ),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('إلغاء')),
+                      FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('إضافة الكميات')),
+                    ],
+                  ),
+                );
+                if (!ctx.mounted || confirmed != true || branchId != selectedBranchId) return;
+                setSheetState(() {
+                  for (final suggestion in suggestions) {
+                    final match = items.where((item) => item['product_id'] == suggestion['product_id']).firstOrNull;
+                    if (match == null) {
+                      items.add(suggestion);
+                    } else {
+                      match['quantity'] = (match['quantity'] as num) + (suggestion['quantity'] as num);
+                    }
+                  }
+                });
+                unawaited(refreshPreview(ctx, setSheetState));
+              } catch (e) {
+                if (ctx.mounted && branchId == selectedBranchId) {
+                  setSheetState(() => collectionMessage = e.toString());
+                }
+              } finally {
+                if (ctx.mounted) setSheetState(() => importingCollection = false);
+              }
+            }
 
             Future<void> submitOrder(String statusMode) async {
               setSheetState(() {
@@ -302,12 +585,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                 'shift': selectedShift,
                 'notes': notesController.text.trim(),
                 'status': statusMode,
-                'items': items
-                    .map((i) => {
-                          'product_id': i['product_id'],
-                          'quantity': AppNumericKeypadSheet.formatNumber((i['quantity'] as num).toDouble()),
-                        })
-                    .toList(),
+                'items': productionPayload(),
               };
               try {
                 if (isEdit) {
@@ -363,11 +641,14 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                         decoration: const InputDecoration(labelText: 'فرع / مصنع التشغيل *', isDense: true),
                         initialValue: branches.any((b) => b.id == selectedBranchId) ? selectedBranchId : branches.first.id,
                         items: branches.map((b) => DropdownMenuItem<int>(value: b.id, child: Text(b.name, style: const TextStyle(fontFamily: 'Cairo')))).toList(),
-                        onChanged: isEdit
+                        onChanged: isEdit || importingCollection
                             ? null
                             : (val) {
-                                setSheetState(() => selectedBranchId = val);
-                                unawaited(refreshPreview(setSheetState));
+                                setSheetState(() {
+                                  selectedBranchId = val;
+                                  collectionMessage = null;
+                                });
+                                unawaited(refreshPreview(ctx, setSheetState));
                               },
                       ),
                       const SizedBox(height: 10),
@@ -398,6 +679,16 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                     ),
                     const SizedBox(height: 14),
                     Text('الأصناف المنتجة (${items.length}):', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
+                    if (!isEdit) ...[
+                      OutlinedButton.icon(
+                        onPressed: importingCollection || submitting || selectedBranchId == null ? null : importCollection,
+                        icon: importingCollection
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.playlist_add_rounded, size: 20),
+                        label: const Text('استيراد من التجميعة العامة'),
+                      ),
+                      AppInlineError(message: collectionMessage),
+                    ],
                     const SizedBox(height: 6),
                     ...items.asMap().entries.map((entry) {
                       final item = entry.value;
@@ -415,9 +706,9 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                             unit: '${item['unit'] ?? 'وحدة'}',
                             initialValue: qtyVal,
                           );
-                          if (edited != null && edited > 0) {
+                          if (ctx.mounted && edited != null && edited > 0) {
                             setSheetState(() => items[entry.key]['quantity'] = edited);
-                            unawaited(refreshPreview(setSheetState));
+                            unawaited(refreshPreview(ctx, setSheetState));
                           }
                         },
                         trailing: Row(
@@ -432,9 +723,9 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                   unit: '${item['unit'] ?? 'وحدة'}',
                                   initialValue: qtyVal,
                                 );
-                                if (edited != null && edited > 0) {
+                                if (ctx.mounted && edited != null && edited > 0) {
                                   setSheetState(() => items[entry.key]['quantity'] = edited);
-                                  unawaited(refreshPreview(setSheetState));
+                                  unawaited(refreshPreview(ctx, setSheetState));
                                 }
                               },
                             ),
@@ -442,7 +733,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                               icon: const Icon(Icons.delete_outline, color: AppColors.error),
                               onPressed: () {
                                 setSheetState(() => items.removeAt(entry.key));
-                                unawaited(refreshPreview(setSheetState));
+                                unawaited(refreshPreview(ctx, setSheetState));
                               },
                             ),
                           ],
@@ -521,7 +812,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                       });
                                     }
                                   });
-                                  unawaited(refreshPreview(setSheetState));
+                                  unawaited(refreshPreview(ctx, setSheetState));
                                 },
                               ),
                             ],
@@ -560,10 +851,11 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                     ),
                                   ),
                                 ),
-                                Text(
-                                  'التكلفة: $previewCost ج.م',
-                                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-                                ),
+                                if (!previewLoading && previewError == null)
+                                  Text(
+                                    'التكلفة: $previewCost ج.م',
+                                    style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                                  ),
                               ],
                             ),
                             if (previewLoading)
@@ -571,16 +863,29 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                 padding: EdgeInsets.symmetric(vertical: 8),
                                 child: LinearProgressIndicator(minHeight: 3),
                               )
-                            else
-                              ...previewComponents.take(5).map((c) {
+                            else if (previewError != null) ...[
+                              AppInlineError(message: previewError),
+                              TextButton.icon(
+                                onPressed: () => refreshPreview(ctx, setSheetState),
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text('إعادة تحميل المعاينة'),
+                              ),
+                            ] else ...[
+                              ...previewComponents.map((c) {
                                 final isShort = c['is_short'] == true;
+                                final supplyLabel = switch (c['supply_type']) {
+                                  'warehouse' => 'من المخزن',
+                                  'manufacture' => 'يُصنّع',
+                                  'unknown' => 'مصدر غير محدد',
+                                  _ => '',
+                                };
                                 return Padding(
                                   padding: const EdgeInsets.only(top: 6),
                                   child: Row(
                                     children: [
                                       Expanded(
                                         child: Text(
-                                          '${c['name']} (${c['unit']})',
+                                          '${c['name']} (${c['unit']})${supplyLabel.isEmpty ? '' : ' • $supplyLabel'}',
                                           style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
                                         ),
                                       ),
@@ -599,6 +904,18 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                   ),
                                 );
                               }),
+                              if (canCreateMaterialDraft && warehouseShortages.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                if (previewWarehouses.isEmpty)
+                                  const Text('لا توجد مخازن متاحة لطلب الخامات لهذا الفرع.')
+                                else
+                                  OutlinedButton.icon(
+                                    onPressed: submitting || importingCollection ? null : createMaterialDraft,
+                                    icon: const Icon(Icons.playlist_add_rounded, size: 20),
+                                    label: const Text('إنشاء مسودة طلب خامات'),
+                                  ),
+                              ],
+                            ],
                           ],
                         ),
                       ),
@@ -609,7 +926,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                         if (!isEdit || isDraftEdit) ...[
                           Expanded(
                             child: OutlinedButton(
-                              onPressed: submitting || items.isEmpty || selectedBranchId == null ? null : () => submitOrder('draft'),
+                              onPressed: submitting || importingCollection || items.isEmpty || selectedBranchId == null ? null : () => submitOrder('draft'),
                               child: const Text('حفظ كمسودة'),
                             ),
                           ),
@@ -618,7 +935,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                         Expanded(
                           flex: 2,
                           child: FilledButton(
-                            onPressed: submitting || items.isEmpty || selectedBranchId == null ? null : () => submitOrder('confirmed'),
+                            onPressed: submitting || importingCollection || items.isEmpty || selectedBranchId == null ? null : () => submitOrder('confirmed'),
                             child: submitting
                                 ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                                 : Text(isEdit && !isDraftEdit ? 'حفظ التعديلات وتسوية الخام' : 'اعتماد وترحيل للمخزون'),
