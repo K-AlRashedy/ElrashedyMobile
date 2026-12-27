@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/network/api_client.dart';
 import '../../widgets/app_feedback.dart';
+import '../../widgets/searchable_option_field.dart';
 
 class MyCustodyScreen extends StatefulWidget {
   const MyCustodyScreen({super.key, required this.api});
@@ -77,19 +78,15 @@ class _MyCustodyScreenState extends State<MyCustodyScreen> {
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text('تسجيل مصروف من عهدتي', style: Theme.of(ctx).textTheme.titleLarge),
               const SizedBox(height: 16),
-              DropdownButtonFormField<int>(
-                isExpanded: true, value: accountId,
-                decoration: const InputDecoration(labelText: 'حساب المصروف'),
-                items: accounts.map((a) => DropdownMenuItem<int>(value: a['id'] as int,
-                  child: Text(a['name'].toString(), overflow: TextOverflow.ellipsis))).toList(),
+              SearchableOptionField<int>(
+                label: 'حساب المصروف', value: accountId,
+                options: {for (final a in accounts) a['id'] as int: a['name'].toString()},
                 onChanged: submitting ? null : (v) => update(() => accountId = v),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                isExpanded: true, value: branchId,
-                decoration: const InputDecoration(labelText: 'الفرع المستفيد'),
-                items: branches.map((b) => DropdownMenuItem<int>(value: b['id'] as int,
-                  child: Text(b['name'].toString(), overflow: TextOverflow.ellipsis))).toList(),
+              SearchableOptionField<int>(
+                label: 'الفرع المستفيد', value: branchId,
+                options: {for (final b in branches) b['id'] as int: b['name'].toString()},
                 onChanged: submitting ? null : (v) => update(() => branchId = v),
               ),
               const SizedBox(height: 12),
@@ -175,11 +172,12 @@ class _MyCustodyScreenState extends State<MyCustodyScreen> {
           : RefreshIndicator(onRefresh: reload, child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
               children: [
-                Card(child: Padding(padding: const EdgeInsets.all(18), child: Column(
+                Card(color: Theme.of(context).colorScheme.primaryContainer, child: Padding(padding: const EdgeInsets.all(20), child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text('الرصيد المتاح ' + (data?['available_balance'] ?? '0').toString() + ' ج.م',
-                      style: Theme.of(context).textTheme.titleLarge),
+                    const Text('الرصيد المتاح بعد المصروفات المسجلة'),
+                    Text((data?['available_balance'] ?? '0').toString() + ' ج.م',
+                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
                     Text('الرصيد المعتمد ' + (data?['balance'] ?? '0').toString() + ' ج.م'),
                     Text('مصروفات بانتظار المراجعة ' + (data?['pending_total'] ?? '0').toString() + ' ج.م'),

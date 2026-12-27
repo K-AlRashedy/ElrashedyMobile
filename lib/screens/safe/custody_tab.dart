@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/constants/colors.dart';
 import '../../core/network/api_client.dart';
 import '../../widgets/app_feedback.dart';
+import '../../widgets/searchable_option_field.dart';
 import '../../widgets/async_views.dart';
 import '../../widgets/numeric_keypad_sheet.dart';
 
@@ -14,6 +15,10 @@ typedef CustodyOptionPicker = Future<int?> Function(
   String Function(Map<String, dynamic>)? subtitleOf,
   int? selectedId,
 });
+
+const _safeOptions = <String, String>{
+  'cash': 'نقدي', 'instapay': 'InstaPay', 'wallet': 'فودافون كاش', 'visa': 'فيزا',
+};
 
 class CustodyTab extends StatefulWidget {
   final ApiClient api;
@@ -183,17 +188,9 @@ class CustodyTabState extends State<CustodyTab> {
                     Row(
                       children: [
                         Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            value: safeType,
-                            decoration: const InputDecoration(labelText: 'الخزينة *', isDense: true),
-                            items: const [
-                              DropdownMenuItem(value: 'cash', child: Text('نقدي (Cash)', style: TextStyle(fontFamily: 'Cairo'))),
-                              DropdownMenuItem(value: 'instapay', child: Text('InstaPay', style: TextStyle(fontFamily: 'Cairo'))),
-                              DropdownMenuItem(value: 'wallet', child: Text('فودافون كاش', style: TextStyle(fontFamily: 'Cairo'))),
-                              DropdownMenuItem(value: 'visa', child: Text('فيزا (VISA)', style: TextStyle(fontFamily: 'Cairo'))),
-                            ],
-                            onChanged: (v) => setSheetState(() => safeType = v ?? 'cash'),
+                          child: SearchableOptionField<String>(
+                            label: 'الخزينة', value: safeType, options: _safeOptions,
+                            onChanged: (v) => setSheetState(() => safeType = v),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -345,20 +342,10 @@ class CustodyTabState extends State<CustodyTab> {
                       ],
                     ),
                     AppInlineError(message: formError),
-                    DropdownButtonFormField<int>(
-                      isExpanded: true,
-                      value: _openBalances.any((b) => b['employee_id'] == selectedEmpId) ? selectedEmpId : null,
-                      decoration: const InputDecoration(labelText: 'حامل العهدة *', isDense: true),
-                      items: _openBalances
-                          .map((b) => DropdownMenuItem<int>(
-                                value: b['employee_id'] as int,
-                                child: Text(
-                                  '${b['employee_name']} (رصيد: ${b['balance']} ج.م)',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontFamily: 'Cairo', fontSize: 13),
-                                ),
-                              ))
-                          .toList(),
+                    SearchableOptionField<int>(
+                      label: 'حامل العهدة', value: selectedEmpId,
+                      options: {for (final b in _openBalances) b['employee_id'] as int:
+                        b['employee_name'].toString() + ' (رصيد: ' + b['balance'].toString() + ' ج.م)'},
                       onChanged: (v) => setSheetState(() { selectedEmpId = v; selectedClaims.clear(); }),
                     ),
                     const SizedBox(height: 10),
@@ -504,17 +491,9 @@ class CustodyTabState extends State<CustodyTab> {
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            value: returnSafe,
-                            decoration: const InputDecoration(labelText: 'الخزينة المستلمة', isDense: true),
-                            items: const [
-                              DropdownMenuItem(value: 'cash', child: Text('نقدي', style: TextStyle(fontFamily: 'Cairo'))),
-                              DropdownMenuItem(value: 'instapay', child: Text('InstaPay', style: TextStyle(fontFamily: 'Cairo'))),
-                              DropdownMenuItem(value: 'wallet', child: Text('فودافون كاش', style: TextStyle(fontFamily: 'Cairo'))),
-                              DropdownMenuItem(value: 'visa', child: Text('فيزا', style: TextStyle(fontFamily: 'Cairo'))),
-                            ],
-                            onChanged: (v) => setSheetState(() => returnSafe = v ?? 'cash'),
+                          child: SearchableOptionField<String>(
+                            label: 'الخزينة المستلمة', value: returnSafe, options: _safeOptions,
+                            onChanged: (v) => setSheetState(() => returnSafe = v),
                           ),
                         ),
                       ],
