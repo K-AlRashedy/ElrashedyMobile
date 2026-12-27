@@ -1226,7 +1226,7 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
               const SizedBox(height: 10),
               _fieldPair(
                 AppNumericField(controller: _quantityCtrl, label: 'معامل التحويل *', allowDecimal: true),
-                if (_canEditCost) AppNumericField(controller: _costCtrl, label: 'التكلفة (الإدارة)', unit: 'ج.م', allowDecimal: true),
+                _canEditCost ? AppNumericField(controller: _costCtrl, label: 'التكلفة (الإدارة)', unit: 'ج.م', allowDecimal: true) : null,
               ),
               if (widget.menuSections.isNotEmpty) ...[
                 const SizedBox(height: 12),
