@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/network/api_client.dart';
+import '../features/drafts/document_drafts.dart';
 import '../core/pagination.dart';
 import '../models/branch_model.dart';
 import '../models/order_model.dart';
@@ -41,6 +42,8 @@ class OrderProvider extends ChangeNotifier {
   BranchModel? _selectedToBranch;
   String _orderType = 'order';
   String _generalNote = '';
+  String? _draftId;
+  String? get draftId => _draftId;
 
   late final PaginationController<OrderModel> ordersPagination;
   Map<String, dynamic> _orderFilters = const {'direction': 'all'};
@@ -135,7 +138,7 @@ class OrderProvider extends ChangeNotifier {
   }
 
   void setOrderType(String type) {
-    if (_orderType == type) return;
+    if (_orderType == type || _draftId != null) return;
     _orderType = type;
     notifyListeners();
     loadTopProducts();
@@ -192,6 +195,7 @@ class OrderProvider extends ChangeNotifier {
   void clearCart() {
     _cart.clear();
     _generalNote = '';
+    _draftId = null;
     notifyListeners();
   }
 
@@ -343,6 +347,60 @@ class OrderProvider extends ChangeNotifier {
     }
   }
 
+  Map<String, dynamic> get _draftPayload => {
+    'from_branch_id': _selectedFromBranch?.id,
+    'to_branch_id': _selectedToBranch?.id,
+    'type': _orderType,
+    'general_note': _generalNote,
+    'items': _cart.values.map((item) => item.toApiPayload()).toList(),
+  };
+
+  Future<void> saveDraft() async {
+    if (_isSubmitting) return;
+    _isSubmitting = true;
+    notifyListeners();
+    try {
+      await DocumentDraftStore(_api).save(_orderType, _draftPayload, id: _draftId);
+      clearCart();
+    } finally {
+      _isSubmitting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> openDraft(String id) async {
+    final document = await DocumentDraftStore(_api).detail(id);
+    await loadBootstrapBranches();
+    final data = Map<String, dynamic>.from(document['payload'] as Map);
+    final products = <int, ProductModel>{};
+    for (final row in (document['products'] as List? ?? const []).whereType<Map<String, dynamic>>()) {
+      final product = ProductModel.fromJson(row);
+      products[product.id] = product;
+    }
+    final items = (data['items'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
+    if (items.map((item) => draftInt(item['product_id'])).toSet().length != items.length) {
+      throw ApiException('تحتوي المسودة على أصناف مكررة. افتحها من الويب لمراجعتها.');
+    }
+    if (items.any((item) => !products.containsKey(draftInt(item['product_id'])))) {
+      throw ApiException('أحد أصناف المسودة لم يعد متاحاً. افتحها من الويب لمراجعتها.');
+    }
+    final from = _allBranches.where((b) => b.id == draftInt(data['from_branch_id'])).firstOrNull;
+    final to = _allBranches.where((b) => b.id == draftInt(data['to_branch_id'])).firstOrNull;
+    clearCart();
+    _draftId = id;
+    _orderType = document['kind'].toString();
+    _selectedFromBranch = from;
+    _selectedToBranch = to;
+    _generalNote = data['general_note']?.toString() ?? '';
+    for (final item in items) {
+      final product = products[draftInt(item['product_id'])]!;
+      _cart[product.id] = CartItem(product: product,
+        quantity: double.tryParse(item['quantity']?.toString() ?? '') ?? 1,
+        note: item['note']?.toString() ?? '');
+    }
+    notifyListeners();
+  }
+
   Future<bool> submitOrder() async {
     if (_isSubmitting) return false;
     if (_cart.isEmpty) {
@@ -364,19 +422,14 @@ class OrderProvider extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
     try {
-      final response = await _api.post(
-        '/api/v1/orders/create/',
-        idempotencyKey: _uuid.v4(),
-        body: {
-          'from_branch_id': _selectedFromBranch!.id,
-          'to_branch_id': _selectedToBranch!.id,
-          'type': _orderType,
-          'general_note': _generalNote,
-          'items': _cart.values.map((item) => item.toApiPayload()).toList(),
-        },
-      );
-      if (response is! Map<String, dynamic> || response['ok'] != true) {
-        throw ApiException(response is Map ? response['error']?.toString() ?? 'فشل رفع الطلب.' : 'فشل رفع الطلب.');
+      if (_draftId != null) {
+        await DocumentDraftStore(_api).submit(_draftId!, _draftPayload);
+      } else {
+        final response = await _api.post('/api/v1/orders/create/',
+          idempotencyKey: _uuid.v4(), body: _draftPayload);
+        if (response is! Map<String, dynamic> || response['ok'] != true) {
+          throw ApiException(response is Map ? response['error']?.toString() ?? 'فشل رفع الطلب.' : 'فشل رفع الطلب.');
+        }
       }
       clearCart();
       if (canSeeOrderHistory) await ordersPagination.replaceFilters(_orderFilters);

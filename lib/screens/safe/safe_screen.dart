@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/constants/colors.dart';
 import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
+import '../../features/drafts/document_drafts.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
 import '../../widgets/async_views.dart';
@@ -118,6 +119,17 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
     _advSearchCtrl.dispose();
     if (!_createShiftOnly) _tabController.dispose();
     super.dispose();
+  }
+
+  Future<void> _openShiftDraft() async {
+    try {
+      if (_optBranches.isEmpty) await _loadOptions();
+      if (!mounted) return;
+      final draft = await pickDocumentDraft(context, _api, 'cashin');
+      if (draft != null && mounted) await _showCashInFormSheet(draft: draft);
+    } catch (e) {
+      if (mounted) AppFeedback.showError(context, e.toString());
+    }
   }
 
   Future<void> _openCreateShift() async {
@@ -639,8 +651,10 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
     );
   }
 
-  Future<void> _showCashInFormSheet({Map<String, dynamic>? existing}) async {
+  Future<void> _showCashInFormSheet({Map<String, dynamic>? existing, Map<String, dynamic>? draft}) async {
     final isEdit = existing != null;
+    final initial = existing ?? (draft == null ? null : Map<String, dynamic>.from(draft['payload'] as Map));
+    final draftId = draft?['id']?.toString();
     if (isEdit ? !_canReviewShift : !_canCloseShift) return;
     final auth = context.read<AuthProvider>();
     final authBranches = auth.userBranches;
@@ -648,76 +662,76 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
         ? _optBranches
         : authBranches.map((b) => {'id': b.id, 'name': b.name}).toList();
 
-    int? selectedBranch = isEdit
-        ? (existing['branch']?['id'] as int?)
+    int? selectedBranch = initial != null
+        ? (draftInt(initial['branch_id']) ?? draftInt(initial['branch']?['id']))
         : (branchItems.isNotEmpty ? branchItems.first['id'] as int? : null);
     if (selectedBranch != null && !branchItems.any((b) => b['id'] == selectedBranch)) {
-      branchItems.add({'id': selectedBranch, 'name': existing?['branch']?['name'] ?? 'فرع #$selectedBranch'});
+      branchItems.add({'id': selectedBranch, 'name': initial?['branch']?['name'] ?? 'فرع #$selectedBranch'});
     }
 
-    String selectedShift = isEdit ? (existing['shift']?.toString() ?? 'day') : 'day';
+    String selectedShift = initial != null ? (initial['shift']?.toString() ?? 'day') : 'day';
     final dateCtrl = TextEditingController(
-      text: isEdit
-          ? (existing['date']?.toString() ?? '')
+      text: initial != null
+          ? (initial['date']?.toString() ?? '')
           : (_operationalDate.isNotEmpty ? _operationalDate : DateTime.now().toIso8601String().split('T').first),
     );
 
-    final totalSystemCtrl = TextEditingController(text: (existing?['total_amount'] ?? '0').toString());
-    final cashCtrl = TextEditingController(text: (existing?['cash'] ?? '0').toString());
-    final instaCtrl = TextEditingController(text: (existing?['insta'] ?? '0').toString());
-    final vodafoneCtrl = TextEditingController(text: (existing?['vodafone'] ?? '0').toString());
-    final visaCtrl = TextEditingController(text: (existing?['visa'] ?? '0').toString());
-    final returnsCtrl = TextEditingController(text: (existing?['returns'] ?? '0').toString());
-    final deliveryCommCtrl = TextEditingController(text: (existing?['delivery_commission'] ?? '0').toString());
-    final notesCtrl = TextEditingController(text: existing?['notes']?.toString() ?? '');
+    final totalSystemCtrl = TextEditingController(text: (initial?['total_amount'] ?? '0').toString());
+    final cashCtrl = TextEditingController(text: (initial?['cash'] ?? '0').toString());
+    final instaCtrl = TextEditingController(text: (initial?['insta'] ?? '0').toString());
+    final vodafoneCtrl = TextEditingController(text: (initial?['vodafone'] ?? '0').toString());
+    final visaCtrl = TextEditingController(text: (initial?['visa'] ?? '0').toString());
+    final returnsCtrl = TextEditingController(text: (initial?['returns'] ?? '0').toString());
+    final deliveryCommCtrl = TextEditingController(text: (initial?['delivery_commission'] ?? '0').toString());
+    final notesCtrl = TextEditingController(text: initial?['notes']?.toString() ?? '');
 
     final allBranchOptions = _optAllBranches.isNotEmpty ? _optAllBranches : branchItems;
     final childExpenses = <Map<String, dynamic>>[
-      if (isEdit)
-        ..._mapList(existing['expenses'])
+      if (initial != null)
+        ..._mapList(initial['expenses'])
             .where((e) => e['is_canceled'] != true)
             .map((e) {
               final bObj = e['beneficiary_branch'] as Map<String, dynamic>?;
               return {
-                'account_id': e['account_id'],
-                'parent_account_id': e['parent_account_id'],
-                'account_name': e['account_name'],
+                'account_id': draftInt(e['account_id']),
+                'parent_account_id': draftInt(e['parent_account_id']) ?? draftInt(_optAccounts.where((a) => a['id'] == draftInt(e['account_id'])).firstOrNull?['parent_id']),
+                'account_name': e['account_name'] ?? _optAccounts.where((a) => a['id'] == draftInt(e['account_id'])).firstOrNull?['name'] ?? 'مصروف',
                 'amount': e['amount'].toString(),
                 'reason': e['reason'] ?? '',
-                'beneficiary_branch_id': bObj?['id'] ?? selectedBranch,
-                'beneficiary_branch_name': bObj?['name'] ?? '',
+                'beneficiary_branch_id': bObj?['id'] ?? draftInt(e['beneficiary_branch_id']) ?? selectedBranch,
+                'beneficiary_branch_name': bObj?['name'] ?? allBranchOptions.where((b) => b['id'] == draftInt(e['beneficiary_branch_id'])).firstOrNull?['name'] ?? '',
               };
             }),
     ];
     final childSuppliers = <Map<String, dynamic>>[
-      if (isEdit)
-        ..._mapList(existing['supplier_payments']).map((s) => {
-              'supplier_id': s['supplier_id'],
-              'supplier_name': s['supplier_name'] ?? 'مورد',
-              'bill_id': s['bill_id'],
+      if (initial != null)
+        ..._mapList(initial['supplier_payments']).map((s) => {
+              'supplier_id': draftInt(s['supplier_id']),
+              'supplier_name': s['supplier_name'] ?? _optSuppliers.where((v) => v['id'] == draftInt(s['supplier_id'])).firstOrNull?['name'] ?? 'مورد',
+              'bill_id': draftInt(s['bill_id']),
               'amount': s['amount'].toString(),
               'notes': s['notes'] ?? '',
             }),
     ];
     final childAdvances = <Map<String, dynamic>>[
-      if (isEdit)
-        ..._mapList(existing['employee_advances']).map((a) {
+      if (initial != null)
+        ..._mapList(initial['employee_advances']).map((a) {
           final emp = a['employee'] as Map<String, dynamic>?;
           return {
-            'employee_id': emp?['id'] ?? a['employee_id'],
-            'employee_name': emp?['name'] ?? a['employee_name'] ?? 'موظف',
+            'employee_id': emp?['id'] ?? draftInt(a['employee_id']),
+            'employee_name': emp?['name'] ?? a['employee_name'] ?? _optEmployees.where((v) => v['id'] == draftInt(a['employee_id'])).firstOrNull?['name'] ?? 'موظف',
             'amount': a['amount'].toString(),
             'notes': a['notes'] ?? '',
           };
         }),
     ];
     final childExecutives = <Map<String, dynamic>>[
-      if (isEdit)
-        ..._mapList(existing['executive_transfers']).map((t) {
+      if (initial != null)
+        ..._mapList(initial['executive_transfers']).map((t) {
           final owner = t['owner'] as Map<String, dynamic>?;
           return {
-            'owner_id': owner?['id'] ?? t['owner_id'],
-            'owner_name': owner?['name'] ?? t['owner_name'] ?? 'إدارة عليا',
+            'owner_id': owner?['id'] ?? draftInt(t['owner_id']),
+            'owner_name': owner?['name'] ?? t['owner_name'] ?? _optExecutives.where((v) => v['id'] == draftInt(t['owner_id'])).firstOrNull?['name'] ?? 'إدارة عليا',
             'amount': t['amount'].toString(),
             'notes': t['notes'] ?? '',
           };
@@ -755,8 +769,8 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           final sysTotal = numOf(totalSystemCtrl);
           final hasDeficit = computedReal + 0.001 < sysTotal;
 
-          Future<void> submitShift(bool approve) async {
-            if (submitting || hasDeficit || selectedBranch == null) return;
+          Future<void> submitShift(bool approve, {bool saveDraft = false}) async {
+            if (submitting || (!saveDraft && (hasDeficit || selectedBranch == null))) return;
             if (approve) {
               final confirmed = await AppConfirmDialog.show(ctx,
                 title: 'حفظ واعتماد الوردية؟',
@@ -812,14 +826,19 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                                     .toList(),
                               };
                               try {
-                                if (isEdit) {
+                                final store = DocumentDraftStore(_api);
+                                if (saveDraft) {
+                                  await store.save('cashin', payload, id: draftId);
+                                } else if (draftId != null) {
+                                  await store.submit(draftId, payload);
+                                } else if (isEdit) {
                                   await _api.post('/api/v1/treasury/shifts/${existing['id']}/update/', idempotencyKey: _uuid.v4(), body: payload);
                                 } else {
                                   await _api.post('/api/v1/treasury/shifts/create/', idempotencyKey: _uuid.v4(), body: payload);
                                 }
                                 if (!mounted || !sheetCtx.mounted || !route.isCurrent) return;
                                 Navigator.pop(sheetCtx);
-                                AppFeedback.showSuccess(context, approve ? 'تم حفظ واعتماد الوردية' : isEdit ? 'تم تحديث التوريد بنجاح' : 'تم تسجيل توريد الوردية بنجاح');
+                                AppFeedback.showSuccess(context, saveDraft ? 'تم حفظ المسودة' : approve ? 'تم حفظ واعتماد الوردية' : isEdit ? 'تم تحديث التوريد بنجاح' : 'تم تسجيل توريد الوردية بنجاح');
                                 await _loadShifts();
                               } catch (e) {
                                 if (ctx.mounted) setSheetState(() { submitting = false; formError = e.toString(); });
@@ -1250,6 +1269,11 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
                       ),
                     ),
                     const SizedBox(height: 14),
+                    if (!isEdit)
+                      TextButton.icon(
+                        onPressed: submitting ? null : () => submitShift(false, saveDraft: true),
+                        icon: const Icon(Icons.save_outlined), label: const Text('حفظ كمسودة'),
+                      ),
                     FilledButton(
                       onPressed: submitting || hasDeficit || selectedBranch == null ? null : () => submitShift(false),
                       child: submitting
@@ -1541,7 +1565,9 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     if (_createShiftOnly) {
       return Scaffold(
-        appBar: AppBar(title: const Text('أمر توريد جديد')),
+        appBar: AppBar(title: const Text('أمر توريد جديد'), actions: [
+          if (_canCloseShift) IconButton(tooltip: 'مسوداتي', icon: const Icon(Icons.description_outlined), onPressed: _openShiftDraft),
+        ]),
         body: _canCloseShift
             ? Center(
                 child: FilledButton.icon(
@@ -1565,6 +1591,8 @@ class _SafeScreenState extends State<SafeScreen> with SingleTickerProviderStateM
           Tab(text: 'أرصدة الخزائن'),
         ]),
         actions: [
+          if (_canCloseShift && _tabController.index == 0)
+            IconButton(tooltip: 'مسودات التوريد', icon: const Icon(Icons.description_outlined), onPressed: _openShiftDraft),
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: 'تحديث',

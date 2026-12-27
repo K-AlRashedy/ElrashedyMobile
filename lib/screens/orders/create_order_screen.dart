@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import '../../core/constants/colors.dart';
 import '../../core/layout.dart';
 import '../../models/order_model.dart';
+import '../../features/drafts/document_drafts.dart';
+import '../../core/network/api_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/order_provider.dart';
 import '../../widgets/app_feedback.dart';
@@ -55,6 +57,29 @@ class _CreateOrderScreenState extends State<CreateOrderScreen> {
     _noteController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _openDraft() async {
+    final provider = context.read<OrderProvider>();
+    if (provider.cartCount > 0) {
+      final replace = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('فتح مسودة'),
+        content: const Text('سيتم استبدال السلة الحالية. احفظها كمسودة أولاً إذا أردت الاحتفاظ بها.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('متابعة')),
+        ],
+      ));
+      if (replace != true || !mounted) return;
+    }
+    final selected = await pickDocumentDraft(context, context.read<ApiClient>(), provider.orderType);
+    if (selected == null || !mounted) return;
+    try {
+      await provider.openDraft(selected['id'].toString());
+      if (mounted) _noteController.text = provider.generalNote;
+    } catch (e) {
+      if (mounted) AppFeedback.showError(context, e.toString());
+    }
   }
 
   void _showBranchSelector(BuildContext context, bool isFrom) {
@@ -559,6 +584,7 @@ class _CreateOrderScreenState extends State<CreateOrderScreen> {
           : AppBar(
               title: Text(isTransfer ? 'أمر تحويل' : 'إنشاء طلب صرف'),
               actions: [
+                IconButton(tooltip: 'مسوداتي', icon: const Icon(Icons.description_outlined), onPressed: _openDraft),
                 if (auth.allows('addorder') && auth.allows('transfer'))
                   PopupMenuButton<String>(
                     tooltip: 'نوع العملية',
