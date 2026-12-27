@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/nav_item_model.dart';
+import '../network/api_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
 import '../../screens/admin/admin_users_screen.dart';
@@ -25,6 +26,7 @@ import '../../screens/products/jpr_components_screen.dart';
 import '../../screens/products/products_catalog_screen.dart';
 import '../../screens/reports/reports_hub_screen.dart';
 import '../../screens/safe/safe_screen.dart';
+import '../../screens/safe/my_custody_screen.dart';
 import '../../screens/sales/sales_screen.dart';
 import '../../screens/settings/jpr_settings_screen.dart';
 import '../../screens/settings/settings_screen.dart';
@@ -144,6 +146,8 @@ class MobileRouter {
       case 'direct_advances':
       case 'advances_report':
         return const SafeScreen(initialTab: 1);
+      case 'my_custody_expenses':
+        return Builder(builder: (context) => MyCustodyScreen(api: context.read<ApiClient>()));
       case 'employee_custody':
         return const SafeScreen(initialTab: 2);
       case 'executive_accounts':

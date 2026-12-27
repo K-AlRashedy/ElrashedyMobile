@@ -32,6 +32,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   List<Map<String, dynamic>> _accounts = [];
 
   int? _selectedBranchId;
+  int? _selectedAccountId;
+  DateTimeRange? _customRange;
   String _canceledFilter = 'active'; // active | canceled | all
   String _datePreset = 'all'; // all | today | yesterday | month
   String _summaryTotal = '0.00';
@@ -53,6 +55,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final nowDt = DateTime.now();
     String fmt(DateTime d) =>
         '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    if (_datePreset == 'custom' && _customRange != null) {
+      return {'start_date': fmt(_customRange!.start), 'end_date': fmt(_customRange!.end)};
+    }
     if (_datePreset == 'today') {
       final s = fmt(nowDt);
       return {'start_date': s, 'end_date': s};
@@ -114,6 +119,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         'page_size': '100',
         ..._dateParams(),
         if (_selectedBranchId != null) 'beneficiary_branch_id': _selectedBranchId.toString(),
+        if (_selectedAccountId != null) 'account_id': _selectedAccountId.toString(),
         if (_canceledFilter == 'active') 'is_canceled': 'false',
         if (_canceledFilter == 'canceled') 'is_canceled': 'true',
         if (_searchCtrl.text.trim().isNotEmpty) 'q': _searchCtrl.text.trim(),
@@ -483,6 +489,41 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     ],
                   ),
                 ),
+                TextButton.icon(
+                  icon: const Icon(Icons.date_range_rounded),
+                  label: Text(_datePreset == 'custom' && _customRange != null
+                      ? '${_customRange!.start.toIso8601String().split('T').first} إلى ${_customRange!.end.toIso8601String().split('T').first}'
+                      : 'اختيار فترة من إلى'),
+                  onPressed: () async {
+                    final range = await showDateRangePicker(
+                      context: context, firstDate: DateTime(2000), lastDate: DateTime(2100),
+                      initialDateRange: _customRange,
+                    );
+                    if (range == null || !mounted) return;
+                    setState(() { _customRange = range; _datePreset = 'custom'; });
+                    _loadExpenses();
+                  },
+                ),
+                if (_accounts.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  InkWell(
+                    onTap: () async {
+                      final id = await _pickAccountOption(context, items: _accounts, selectedId: _selectedAccountId);
+                      if (id == null || !mounted) return;
+                      setState(() => _selectedAccountId = id);
+                      _loadExpenses();
+                    },
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'تصفية حسب حساب المصروف', isDense: true,
+                        suffixIcon: _selectedAccountId == null ? const Icon(Icons.search_rounded) :
+                          IconButton(icon: const Icon(Icons.clear), onPressed: () {
+                            setState(() => _selectedAccountId = null);
+                            _loadExpenses();
+                          })),
+                      child: Text(_accounts.where((a) => a['id'] == _selectedAccountId).firstOrNull?['name']?.toString() ?? 'كل الحسابات'),
+                    ),
+                  ),
+                ],
                 if (branches.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<int?>(
@@ -581,6 +622,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 final exp = visibleExpenses[i];
                                 final isCanceled = exp['is_canceled'] == true;
                                 final isStandalone = exp['is_standalone'] == true;
+                                final isCustodyClaim = exp['is_custody_claim'] == true;
                                 final shiftDone = !isStandalone && (exp['shift']?['is_done'] == true);
                                 final accountName = (exp['account'] as Map<String, dynamic>?)?['name']?.toString() ?? 'مصروف';
                                 final branchName = (exp['beneficiary_branch'] as Map<String, dynamic>?)?['name']?.toString() ?? '';
@@ -655,7 +697,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                           ),
                                         ],
                                       ),
-                                      if ((isStandalone && !isCanceled) || !shiftDone || canDelete) ...[
+                                      if (!isCustodyClaim && ((isStandalone && !isCanceled) || !shiftDone || canDelete)) ...[
                                         const Divider(height: 16),
                                         Wrap(
                                           alignment: WrapAlignment.end,
