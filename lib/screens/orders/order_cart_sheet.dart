@@ -221,6 +221,20 @@ class _OrderCartSheetState extends State<OrderCartSheet> {
                     onChanged: (val) => orderProvider.setGeneralNote(val),
                   ),
                 ),
+              if (items.isNotEmpty || orderProvider.draftId != null)
+                TextButton.icon(
+                  onPressed: orderProvider.isSubmitting ? null : () async {
+                    try {
+                      await orderProvider.saveDraft();
+                      if (!mounted) return;
+                      Navigator.of(context).pop();
+                      AppFeedback.showSuccess(context, 'تم حفظ المسودة');
+                    } catch (e) {
+                      if (mounted) setState(() => _submitError = e.toString());
+                    }
+                  },
+                  icon: const Icon(Icons.save_outlined), label: const Text('حفظ كمسودة'),
+                ),
               if (items.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),

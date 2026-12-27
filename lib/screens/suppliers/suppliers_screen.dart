@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/constants/colors.dart';
 import '../../core/navigation/module_tabs.dart';
 import '../../core/network/api_client.dart';
+import '../../features/drafts/document_drafts.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
 import '../../widgets/async_views.dart';
@@ -595,39 +596,41 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     notesCtrl.dispose();
   }
 
-  Future<void> _showBillFormSheet({Map<String, dynamic>? existing}) async {
+  Future<void> _showBillFormSheet({Map<String, dynamic>? existing, Map<String, dynamic>? draft}) async {
     if (_stockProducts.isEmpty) await _loadStockProducts();
     if (_suppliers.isEmpty) await _loadSuppliers();
     if (!mounted) return;
 
     final isEdit = existing != null;
+    final initial = existing ?? (draft == null ? null : Map<String, dynamic>.from(draft['payload'] as Map));
+    final draftId = draft?['id']?.toString();
     final auth = context.read<AuthProvider>();
     final branches = (auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches)
         .map((b) => {'id': b.id, 'name': b.name})
         .toList();
 
-    int? selectedBranch = isEdit ? (existing['branch_id'] as int?) : (branches.isNotEmpty ? branches.first['id'] as int? : null);
-    if (isEdit && selectedBranch != null && !branches.any((b) => b['id'] == selectedBranch)) {
-      branches.add({'id': selectedBranch, 'name': existing['branch']?['name'] ?? 'فرع #$selectedBranch'});
+    int? selectedBranch = initial != null ? draftInt(initial['branch_id']) : (branches.isNotEmpty ? branches.first['id'] as int? : null);
+    if (initial != null && selectedBranch != null && !branches.any((b) => b['id'] == selectedBranch)) {
+      branches.add({'id': selectedBranch, 'name': initial['branch']?['name'] ?? 'فرع #$selectedBranch'});
     }
 
-    int? selectedSupplierId = isEdit
-        ? (existing['supplier_id'] as int?)
+    int? selectedSupplierId = initial != null
+        ? draftInt(initial['supplier_id'])
         : (_suppliers.isNotEmpty ? _suppliers.first['id'] as int? : null);
 
     final today = DateTime.now().toIso8601String().split('T').first;
-    final dateCtrl = TextEditingController(text: isEdit ? (existing['date']?.toString() ?? today) : today);
-    final endDateCtrl = TextEditingController(text: isEdit ? (existing['enddate']?.toString() ?? today) : today);
+    final dateCtrl = TextEditingController(text: initial != null ? (initial['date']?.toString() ?? today) : today);
+    final endDateCtrl = TextEditingController(text: initial != null ? (initial['enddate']?.toString() ?? today) : today);
     final discountCtrl = TextEditingController(
-      text: isEdit ? ((double.tryParse(existing['discount']?.toString() ?? '0') ?? 0).toInt().toString()) : '0',
+      text: initial != null ? ((double.tryParse(initial['discount']?.toString() ?? '0') ?? 0).toInt().toString()) : '0',
     );
 
     final lines = <Map<String, dynamic>>[];
-    if (isEdit) {
-      for (final item in _mapList(existing['items'])) {
+    if (initial != null) {
+      for (final item in _mapList(initial['items'])) {
         lines.add({
-          'product_id': item['product_id'],
-          'product_name': item['product_name'],
+          'product_id': draftInt(item['product_id']),
+          'product_name': item['product_name'] ?? _stockProducts.where((p) => p['id'] == draftInt(item['product_id'])).firstOrNull?['name'] ?? 'صنف #${item['product_id']}',
           'quantity': (item['quantity'] ?? 1).toString(),
           'price': (item['price'] ?? '1').toString(),
           'discount': (item['discount'] ?? 0).toString(),
@@ -745,6 +748,37 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
           final billDiscount = discText.isEmpty ? 0 : int.tryParse(discText);
           final netTotal = subtotal - (billDiscount ?? 0);
           final isWholeTotal = billDiscount != null && (netTotal - netTotal.round()).abs() < 0.0001 && netTotal >= 0;
+          Future<void> persistBill(bool asDraft) async {
+            setSheetState(() { submitting = true; formError = null; });
+            final payload = <String, dynamic>{
+              'supplier_id': selectedSupplierId, 'branch_id': selectedBranch,
+              'date': dateCtrl.text.trim(), 'enddate': endDateCtrl.text.trim(),
+              'discount': asDraft ? discountCtrl.text.trim() : billDiscount,
+              'items': lines.map((l) => {
+                'product_id': l['product_id'], 'quantity': l['quantity'],
+                'price': l['price'], 'discount': l['discount'],
+              }).toList(),
+            };
+            try {
+              final store = DocumentDraftStore(_api);
+              if (asDraft) {
+                await store.save('purchase', payload, id: draftId);
+              } else if (draftId != null) {
+                await store.submit(draftId, payload);
+              } else if (isEdit) {
+                await _api.post('/api/v1/bills/${existing['id']}/update/', idempotencyKey: _uuid.v4(), body: payload);
+              } else {
+                await _api.post('/api/v1/bills/create/', idempotencyKey: _uuid.v4(), body: payload);
+              }
+              if (!mounted || !sheetCtx.mounted) return;
+              Navigator.pop(sheetCtx);
+              AppFeedback.showSuccess(context, asDraft ? 'تم حفظ المسودة' : isEdit ? 'تم تحديث الفاتورة' : 'تم إنشاء طلب الشراء');
+              if (!asDraft) await Future.wait([_loadBills(), _loadSuppliers()]);
+            } catch (e) {
+              if (ctx.mounted) setSheetState(() { submitting = false; formError = e.toString(); });
+            }
+          }
+
 
           return Padding(
             padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
@@ -917,46 +951,17 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
                       ),
                     ),
                     const SizedBox(height: 16),
+                    if (!isEdit)
+                      TextButton.icon(
+                        onPressed: submitting ? null : () => persistBill(true),
+                        icon: const Icon(Icons.save_outlined), label: const Text('حفظ كمسودة'),
+                      ),
                     FilledButton(
                       onPressed: submitting || lines.isEmpty || !isWholeTotal || selectedSupplierId == null || selectedBranch == null
-                          ? null
-                          : () async {
-                              setSheetState(() { submitting = true; formError = null; });
-                              final payload = {
-                                'supplier_id': selectedSupplierId,
-                                'branch_id': selectedBranch,
-                                'date': dateCtrl.text.trim(),
-                                'enddate': endDateCtrl.text.trim(),
-                                'discount': billDiscount,
-                                'items': lines
-                                    .map((l) => {
-                                          'product_id': l['product_id'],
-                                          'quantity': l['quantity'],
-                                          'price': l['price'],
-                                          'discount': l['discount'],
-                                        })
-                                    .toList(),
-                              };
-                              try {
-                                if (isEdit) {
-                                  await _api.post('/api/v1/bills/${existing['id']}/update/', idempotencyKey: _uuid.v4(), body: payload);
-                                } else {
-                                  await _api.post('/api/v1/bills/create/', idempotencyKey: _uuid.v4(), body: payload);
-                                }
-                                if (!mounted) return;
-                                Navigator.pop(sheetCtx);
-                                AppFeedback.showSuccess(
-                                  context,
-                                  isEdit ? 'تم تحديث فاتورة المشتريات بنجاح' : 'تم إنشاء فاتورة المشتريات وإضافة المخزون بنجاح',
-                                );
-                                await Future.wait([_loadBills(), _loadSuppliers()]);
-                              } catch (e) {
-                                if (ctx.mounted) setSheetState(() { submitting = false; formError = e.toString(); });
-                              }
-                            },
+                          ? null : () => persistBill(false),
                       child: submitting
                           ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : Text(isEdit ? 'حفظ التعديلات' : 'حفظ الفاتورة'),
+                          : Text(isEdit ? 'حفظ التعديلات' : 'إرسال طلب الشراء'),
                     ),
                   ],
                 ),
@@ -1280,6 +1285,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
           Tab(text: 'سجل العمليات'),
         ]),
         actions: [
+          if (_canAddBill && _tabController.index == 1)
+            IconButton(tooltip: 'مسودات الشراء', icon: const Icon(Icons.description_outlined), onPressed: () async {
+              final draft = await pickDocumentDraft(context, _api, 'purchase');
+              if (draft != null && mounted) await _showBillFormSheet(draft: draft);
+            }),
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () {
