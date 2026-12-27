@@ -384,7 +384,9 @@ class OrderProvider extends ChangeNotifier {
     if (items.any((item) => !products.containsKey(draftInt(item['product_id'])))) {
       throw ApiException('أحد أصناف المسودة لم يعد متاحاً. افتحها من الويب لمراجعتها.');
     }
-    final from = _allBranches.where((b) => b.id == draftInt(data['from_branch_id'])).firstOrNull;
+    final sectionSource = document['section_source'];
+    final from = _allBranches.where((b) => b.id == draftInt(data['from_branch_id'])).firstOrNull ??
+        (sectionSource is Map<String, dynamic> ? BranchModel.fromJson(sectionSource) : null);
     final to = _allBranches.where((b) => b.id == draftInt(data['to_branch_id'])).firstOrNull;
     clearCart();
     _draftId = id;

@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/constants/colors.dart';
 import '../../core/network/api_client.dart';
+import '../../models/branch_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/app_feedback.dart';
 import '../../widgets/async_views.dart';
@@ -210,7 +211,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     int? warehouseId = warehouses.length == 1 ? warehouses.single['id'] as int : null;
     final quantities = <int, double>{
       for (final material in shortages)
-        material['component_id'] as int: (material['planned_quantity'] as num).toDouble(),
+        material['component_id'] as int: ((material['request_quantity'] ?? material['planned_quantity']) as num).toDouble(),
     };
     final selected = quantities.keys.toSet();
     String? requestKey;
@@ -298,7 +299,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                               contentPadding: EdgeInsets.zero,
                               controlAffinity: ListTileControlAffinity.leading,
                               title: Text('${material['name']}'),
-                              subtitle: Text('مطلوب: ${material['planned_quantity']} · متاح: ${material['available_quantity']} ${material['unit'] ?? ''}'),
+                              subtitle: Text('للطلب: ${material['request_quantity'] ?? material['planned_quantity']} · متاح: ${material['available_quantity']} ${material['unit'] ?? ''}'),
                               value: selected.contains(material['component_id']),
                               onChanged: saving ? null : (checked) => setDialogState(() {
                                 final id = material['component_id'] as int;
@@ -322,7 +323,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                 initialValue: quantities[id]!,
                               );
                               if (!ctx.mounted || value == null || !value.isFinite || value <= 0) return;
-                              final shortage = (material['planned_quantity'] as num).toDouble();
+                              final shortage = ((material['request_quantity'] ?? material['planned_quantity']) as num).toDouble();
                               if (value > shortage) {
                                 setDialogState(() => error = 'الكمية المطلوبة لا يمكن أن تتجاوز احتياج الإنتاج.');
                                 return;
@@ -361,7 +362,11 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     );
   }
 
-  Future<void> _showManufacturingFormSheet({Map<String, dynamic>? existing}) async {
+  Future<void> _showManufacturingFormSheet({
+    Map<String, dynamic>? existing,
+    Map<String, dynamic>? componentSeed,
+    int? seedBranchId,
+  }) async {
     if (_products.isEmpty) await _loadProductionProducts();
     if (!mounted) return;
 
@@ -369,14 +374,31 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
     final existingStatus = (existing?['status'] ?? 'confirmed').toString();
     final isDraftEdit = isEdit && existingStatus == 'draft';
     final auth = context.read<AuthProvider>();
-    final branches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
+    final baseBranches = auth.allBranches.isNotEmpty ? auth.allBranches : auth.userBranches;
+    final branches = [...baseBranches];
+    try {
+      final response = await _api.get('/api/v1/manufacturing/section-suggestions/');
+      if (response is Map<String, dynamic>) {
+        for (final section in _mapList(response['sections'])) {
+          if (!branches.any((b) => b.id == section['id'])) {
+            branches.add(BranchModel(
+              id: section['id'] as int, name: 'قسم ${section['name']}', type: 'section',
+            ));
+          }
+        }
+      }
+    } catch (_) {
+      // Existing branches remain available if section loading fails.
+    }
+    if (!mounted) return;
     int? selectedBranchId = isEdit
         ? (existing['branch_id'] as int?)
-        : (_selectedBranchFilter ?? (branches.isNotEmpty ? branches.first.id : null));
+        : (seedBranchId ?? _selectedBranchFilter ?? (branches.isNotEmpty ? branches.first.id : null));
     String selectedShift = (existing?['shift'] ?? 'day').toString();
     final notesController = TextEditingController(text: (existing?['notes'] ?? '').toString());
 
     final items = <Map<String, dynamic>>[];
+    if (componentSeed != null) items.add(componentSeed);
     if (isEdit) {
       for (final raw in _mapList(existing['items'])) {
         final prod = raw['product'] as Map<String, dynamic>?;
@@ -477,7 +499,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                 ? '${currentProd['name']} (${currentProd['unit'] ?? ''})'
                 : 'اختر الصنف المصنّع...';
             final warehouseShortages = previewComponents.where((component) {
-              final shortage = component['planned_quantity'];
+              final shortage = component['request_quantity'] ?? component['planned_quantity'];
               return component['supply_type'] == 'warehouse' &&
                   component['component_id'] is int &&
                   shortage is num && shortage.isFinite && shortage > 0;
@@ -498,7 +520,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
               }
             }
 
-            Future<void> importCollection() async {
+            Future<void> importCollection({bool fromSection = false}) async {
               final branchId = selectedBranchId;
               if (branchId == null || importingCollection || submitting) return;
               setSheetState(() {
@@ -507,7 +529,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
               });
               try {
                 final response = await _api.get(
-                  '/api/v1/manufacturing/collection-suggestions/',
+                  fromSection ? '/api/v1/manufacturing/section-suggestions/' : '/api/v1/manufacturing/collection-suggestions/',
                   queryParams: {'branch_id': branchId},
                 );
                 if (!ctx.mounted || branchId != selectedBranchId) return;
@@ -529,7 +551,7 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                   context: ctx,
                   builder: (dialogContext) => AlertDialog(
                     scrollable: true,
-                    title: const Text('استيراد من التجميعة العامة'),
+                    title: Text(fromSection ? 'احتياجات إنتاج القسم' : 'استيراد من التجميعة العامة'),
                     content: SizedBox(
                       width: 440,
                       child: Column(
@@ -681,7 +703,12 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                     Text('الأصناف المنتجة (${items.length}):', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
                     if (!isEdit) ...[
                       OutlinedButton.icon(
-                        onPressed: importingCollection || submitting || selectedBranchId == null ? null : importCollection,
+                        onPressed: importingCollection || submitting || selectedBranchId == null ? null : () => importCollection(fromSection: true),
+                        icon: const Icon(Icons.ac_unit, size: 20),
+                        label: const Text('احتياجات إنتاج القسم'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: importingCollection || submitting || selectedBranchId == null ? null : () => importCollection(),
                         icon: importingCollection
                             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                             : const Icon(Icons.playlist_add_rounded, size: 20),
@@ -881,8 +908,10 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                 };
                                 return Padding(
                                   padding: const EdgeInsets.only(top: 6),
-                                  child: Row(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: [
+                                    Row(children: [
                                       Expanded(
                                         child: Text(
                                           '${c['name']} (${c['unit']})${supplyLabel.isEmpty ? '' : ' • $supplyLabel'}',
@@ -899,6 +928,24 @@ class _ManufacturingScreenState extends State<ManufacturingScreen> {
                                           fontWeight: FontWeight.bold,
                                           color: isShort ? AppColors.error : AppColors.success,
                                         ),
+                                      ),
+                                    ]),
+                                    if (isShort && c['can_manufacture'] == true)
+                                      TextButton.icon(
+                                        icon: const Icon(Icons.precision_manufacturing_outlined, size: 18),
+                                        label: const Text('إنشاء أمر إنتاج للمكون'),
+                                        onPressed: () async {
+                                          await _showManufacturingFormSheet(
+                                            seedBranchId: selectedBranchId,
+                                            componentSeed: {
+                                              'product_id': c['component_id'],
+                                              'name': c['name'],
+                                              'unit': c['unit'],
+                                              'quantity': (c['shortage_quantity'] as num).toDouble(),
+                                            },
+                                          );
+                                          if (ctx.mounted) await refreshPreview(ctx, setSheetState);
+                                        },
                                       ),
                                     ],
                                   ),

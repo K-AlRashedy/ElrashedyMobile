@@ -87,11 +87,16 @@ class _CreateOrderScreenState extends State<CreateOrderScreen> {
     final auth = context.read<AuthProvider>();
     final isTransfer = orderProvider.orderType == 'transfer';
 
-    final branches = isFrom
+    final baseBranches = isFrom
         ? (auth.userBranches.isNotEmpty
             ? auth.userBranches
             : orderProvider.allDestinationBranches)
         : orderProvider.allDestinationBranches;
+    final selectedSection = orderProvider.selectedFromBranch;
+    final branches = isFrom && selectedSection?.type == 'section' &&
+            !baseBranches.any((b) => b.id == selectedSection?.id)
+        ? [...baseBranches, selectedSection!]
+        : baseBranches;
 
     showModalBottomSheet(
       context: context,
