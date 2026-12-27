@@ -46,6 +46,7 @@ class CustodyTabState extends State<CustodyTab> {
   String? _error;
   List<Map<String, dynamic>> _entries = [];
   List<Map<String, dynamic>> _openBalances = [];
+  List<Map<String, dynamic>> _pendingClaims = [];
   String _totalOpen = '0.00';
   int _openHoldersCount = 0;
   String _entryTypeFilter = '';
@@ -88,6 +89,7 @@ class CustodyTabState extends State<CustodyTab> {
         setState(() {
           _entries = _mapList(res['results']);
           _openBalances = _mapList(res['open_balances']);
+          _pendingClaims = _mapList(res['pending_claims']);
           _totalOpen = summary['total_open_custody']?.toString() ?? '0.00';
           _openHoldersCount = (summary['open_holders_count'] as int?) ?? _openBalances.length;
           _loading = false;
@@ -295,6 +297,7 @@ class CustodyTabState extends State<CustodyTab> {
     String returnSafe = 'cash';
     final expenseRows = <Map<String, dynamic>>[];
     final supplierRows = <Map<String, dynamic>>[];
+    final selectedClaims = <int>{};
     bool submitting = false;
     String? formError;
 
@@ -310,7 +313,9 @@ class CustodyTabState extends State<CustodyTab> {
           final expTotal = expenseRows.fold<double>(0, (s, r) => s + (double.tryParse('${r['amount']}') ?? 0));
           final supTotal = supplierRows.fold<double>(0, (s, r) => s + (double.tryParse('${r['amount']}') ?? 0));
           final retTotal = double.tryParse(returnAmtCtrl.text.trim()) ?? 0;
-          final settleTotal = expTotal + supTotal + retTotal;
+          final holderClaims = _pendingClaims.where((c) => c['employee_id'] == selectedEmpId).toList();
+          final claimTotal = holderClaims.where((c) => selectedClaims.contains(c['id'])).fold<double>(0, (sum, c) => sum + (double.tryParse(c['amount'].toString()) ?? 0));
+          final settleTotal = expTotal + supTotal + retTotal + claimTotal;
           final remaining = openBal - settleTotal;
           final overLimit = settleTotal > openBal + 0.001;
 
@@ -354,7 +359,7 @@ class CustodyTabState extends State<CustodyTab> {
                                 ),
                               ))
                           .toList(),
-                      onChanged: (v) => setSheetState(() => selectedEmpId = v),
+                      onChanged: (v) => setSheetState(() { selectedEmpId = v; selectedClaims.clear(); }),
                     ),
                     const SizedBox(height: 10),
                     TextField(
@@ -374,6 +379,52 @@ class CustodyTabState extends State<CustodyTab> {
                       },
                     ),
                     const SizedBox(height: 12),
+                    if (holderClaims.isNotEmpty) ...[
+                      const Text('مصروفات الموظف بانتظار المراجعة', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ...holderClaims.map((claim) => CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: selectedClaims.contains(claim['id']),
+                        title: Text(claim['account_name'].toString() + ' • ' + claim['amount'].toString() + ' ج.م'),
+                        subtitle: Text([claim['branch_name'], claim['expense_date'], claim['reason']].join(' • ')),
+                        secondary: IconButton(
+                          tooltip: 'رفض الطلب', icon: const Icon(Icons.close_rounded),
+                          onPressed: submitting ? null : () async {
+                            final note = TextEditingController();
+                            final confirmed = await showDialog<bool>(context: ctx, builder: (dialog) => AlertDialog(
+                              title: const Text('رفض المصروف'),
+                              content: TextField(controller: note, maxLength: 255, decoration: const InputDecoration(labelText: 'سبب الرفض')),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('رجوع')),
+                                FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('رفض')),
+                              ],
+                            ));
+                            final reason = note.text.trim();
+                            note.dispose();
+                            if (confirmed != true || !ctx.mounted) return;
+                            if (reason.isEmpty) {
+                              setSheetState(() => formError = 'أدخل سبب الرفض.');
+                              return;
+                            }
+                            try {
+                              await widget.api.post('/api/v1/treasury/custody/claims/' + claim['id'].toString() + '/reject/', body: {'note': reason});
+                              if (!ctx.mounted) return;
+                              setSheetState(() {
+                                selectedClaims.remove(claim['id']);
+                                _pendingClaims.removeWhere((c) => c['id'] == claim['id']);
+                                formError = null;
+                              });
+                            } catch (e) {
+                              if (ctx.mounted) setSheetState(() => formError = e.toString());
+                            }
+                          },
+                        ),
+                        onChanged: submitting ? null : (v) => setSheetState(() {
+                          if (v == true) { selectedClaims.add(claim['id'] as int); }
+                          else { selectedClaims.remove(claim['id']); }
+                        }),
+                      )),
+                      const Divider(),
+                    ],
                     Row(
                       children: [
                         Expanded(
@@ -516,6 +567,7 @@ class CustodyTabState extends State<CustodyTab> {
                               try {
                                 await widget.api.post('/api/v1/treasury/custody/settle/', body: {
                                   'employee_id': selectedEmpId,
+                                  'expense_claim_ids': selectedClaims.toList(),
                                   'date': dateCtrl.text.trim(),
                                   'expenses': expenseRows
                                       .map((e) => {

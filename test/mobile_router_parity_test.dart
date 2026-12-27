@@ -23,6 +23,7 @@ void main() {
       'add_cashin',
       'direct_advances',
       'employee_custody',
+      'my_custody_expenses',
       'executive_accounts',
       'supplier_receipts',
       'set_safe_balances',

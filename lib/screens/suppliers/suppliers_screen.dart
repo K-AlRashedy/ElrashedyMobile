@@ -1536,6 +1536,82 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
     );
   }
 
+  Future<void> _showReceiptDetail(int id) async {
+    Map<String, dynamic> receipt;
+    try {
+      final response = await _api.get('/api/v1/purchases/receipts/$id/');
+      if (response is! Map<String, dynamic>) throw ApiException('بيانات السند غير صالحة.');
+      receipt = response['receipt'] is Map<String, dynamic>
+          ? response['receipt'] as Map<String, dynamic> : response;
+    } catch (e) {
+      if (mounted) AppFeedback.showError(context, e.toString());
+      return;
+    }
+    if (!mounted) return;
+    final bills = _mapList(receipt['bills']);
+    final allocations = _mapList(receipt['allocations']);
+    final canCancel = _auth.hasPermission('cancel_supplier_payment') && receipt['is_canceled'] != true;
+    var submitting = false;
+    String? error;
+    final reason = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true,
+      builder: (sheet) => StatefulBuilder(builder: (ctx, update) => Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('سند صرف #$id', style: Theme.of(ctx).textTheme.titleLarge),
+              Text(receipt['supplier']?['name']?.toString() ?? ''),
+              Text('المبلغ ${receipt['amount']} ج.م • ${receipt['payment_method']}'),
+              if (receipt['is_canceled'] == true) Text('ملغي • ${receipt['cancellation_reason'] ?? ''}',
+                style: const TextStyle(color: Colors.red)),
+              const Divider(),
+              const Text('توزيع السداد على الفواتير', style: TextStyle(fontWeight: FontWeight.bold)),
+              for (final a in allocations)
+                ListTile(contentPadding: EdgeInsets.zero,
+                  title: Text('فاتورة #${a['bill_id']}'),
+                  subtitle: Text(bills.where((b) => b['id'] == a['bill_id']).firstOrNull?['date']?.toString() ?? ''),
+                  trailing: Text('${a['amount']} ج.م')),
+              if (allocations.isEmpty && bills.isNotEmpty)
+                const Text('لم تتوفر تفاصيل توزيع موثقة لهذا السند القديم.'),
+              if ((double.tryParse('${receipt['opening_balance_amount']}') ?? 0) > 0)
+                Text('رصيد افتتاحي ${receipt['opening_balance_amount']} ج.م'),
+              if ((double.tryParse('${receipt['advance_amount']}') ?? 0) > 0)
+                Text('دفعة مقدمة ${receipt['advance_amount']} ج.م'),
+              if (canCancel) ...[
+                const Divider(),
+                TextField(controller: reason, maxLength: 255, decoration: const InputDecoration(labelText: 'سبب إلغاء السداد')),
+                if (error != null) Text(error!, style: const TextStyle(color: Colors.red)),
+                FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+                  onPressed: submitting ? null : () async {
+                    if (reason.text.trim().isEmpty) {
+                      update(() => error = 'أدخل سبب الإلغاء.');
+                      return;
+                    }
+                    update(() { submitting = true; error = null; });
+                    try {
+                      await _api.post('/api/v1/purchases/receipts/$id/cancel/',
+                        idempotencyKey: _uuid.v4(), body: {'reason': reason.text.trim()});
+                      if (sheet.mounted) Navigator.pop(sheet);
+                    } catch (e) {
+                      if (ctx.mounted) update(() { submitting = false; error = e.toString(); });
+                    }
+                  },
+                  child: Text(submitting ? 'جارٍ الإلغاء...' : 'إلغاء السداد وعكس أثره'),
+                ),
+              ],
+            ],
+          )),
+        ),
+      )),
+    );
+    reason.dispose();
+    if (mounted) await Future.wait([_loadReceipts(), _loadBills(), _loadSuppliers(), _loadOperations()]);
+  }
+
   Widget _buildReceiptsTab() {
     final normQ = _normalizeArabic(_receiptSearchCtrl.text);
     final visibleReceipts = normQ.isEmpty
@@ -1648,29 +1724,30 @@ class _SuppliersScreenState extends State<SuppliersScreen> with SingleTickerProv
                             separatorBuilder: (_, __) => const SizedBox(height: 10),
                             itemBuilder: (ctx, i) {
                               final r = visibleReceipts[i];
-                              return Container(
-                                padding: const EdgeInsets.all(14),
-                                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.border)),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(10),
-                                      decoration: BoxDecoration(color: AppColors.primaryLight, borderRadius: BorderRadius.circular(12)),
-                                      child: const Icon(Icons.request_quote_rounded, color: AppColors.primary, size: 22),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('إيصال #${r['id']} • ${r['supplier']?['name'] ?? ''}', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 14)),
-                                          Text('طريقة الدفع: ${r['payment_method']} • الفواتير المسددة: ${r['bills_count'] ?? 0}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11.5, color: AppColors.textSecondary)),
-                                          if ((r['notes']?.toString() ?? '').isNotEmpty) Text('${r['notes']}', style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textMuted)),
-                                        ],
-                                      ),
-                                    ),
-                                    Text('${r['amount']} ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.primary)),
-                                  ],
+                              return Card(
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  onTap: () => _showReceiptDetail(r['id'] as int),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                                      Row(children: [
+                                        const Icon(Icons.receipt_long_rounded, color: AppColors.primary),
+                                        const SizedBox(width: 10),
+                                        Expanded(child: Text('سند #${r['id']} • ${r['supplier']?['name'] ?? ''}',
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontFamily: 'Cairo'))),
+                                        const Icon(Icons.chevron_left_rounded),
+                                      ]),
+                                      const SizedBox(height: 8),
+                                      Wrap(spacing: 12, runSpacing: 4, children: [
+                                        Text('${r['amount']} ج.م', style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.bold)),
+                                        Text('${r['date'] ?? ''}'),
+                                        Text('فواتير ${r['bills_count'] ?? 0}'),
+                                        if (r['is_canceled'] == true) const Text('ملغي', style: TextStyle(color: Colors.red)),
+                                      ]),
+                                      if ((r['notes']?.toString() ?? '').isNotEmpty) Text(r['notes'].toString()),
+                                    ]),
+                                  ),
                                 ),
                               );
                             },

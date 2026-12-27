@@ -752,115 +752,44 @@ class _ProductsCatalogScreenState extends State<ProductsCatalogScreen>
   }
 
   Widget _buildProductCard(Map<String, dynamic> p) {
-    final name = p['name']?.toString() ?? 'صنف';
-    final isVisible = p['is_visible'] != false;
-    final isSold = p['is_sold'] == true;
-    final isProduction = p['is_production'] == true;
-    final sellingPrice = (p['selling_price'] as num?)?.toDouble() ?? 0;
-    final directCost = p['direct_cost']?.toString();
-    final price = (p['price'] as num?)?.toDouble() ?? 0;
-
-    final displayAmount = isSold && sellingPrice > 0
-        ? '${AppNumericKeypadSheet.formatNumber(sellingPrice)} ج.م'
-        : directCost != null
-            ? '$directCost ج.م'
-            : '${AppNumericKeypadSheet.formatNumber(price)} ج.م';
-    final displayLabel = isSold && sellingPrice > 0
-        ? 'سعر البيع'
-        : directCost != null
-            ? 'التكلفة المباشرة'
-            : 'السعر';
-
+    final visible = p['is_visible'] != false;
+    final selling = double.tryParse(p['selling_price'].toString()) ?? 0;
+    final price = double.tryParse(p['price'].toString()) ?? 0;
+    final direct = p['direct_cost']?.toString();
+    final sold = p['is_sold'] == true && selling > 0;
+    final amount = sold ? selling.toStringAsFixed(2) : direct ?? price.toStringAsFixed(2);
+    final label = sold ? 'سعر البيع' : direct != null ? 'التكلفة المباشرة' : 'السعر';
     return InkWell(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(16),
       onTap: _canViewCatalog ? () => _showProductDetailAndBomSheet(p) : null,
       child: Container(
         padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: isVisible ? AppColors.border : AppColors.error.withValues(alpha: 0.3),
-          ),
-        ),
-        child: Row(
-          children: [
-            ProductAvatar(
-              product: ProductModel.fromJson(p),
-              size: 48,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        name,
-                        style: const TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      if (!isVisible)
-                        const AppStatusBadge(
-                          label: 'مؤرشف/مخفي',
-                          color: AppColors.error,
-                        ),
-                      if (isProduction)
-                        const AppStatusBadge(
-                          label: 'BOM/إنتاج',
-                          color: AppColors.accentPurple,
-                        ),
-                      if (p['is_jpr'] == true)
-                        const AppStatusBadge(
-                          label: 'JPR',
-                          color: AppColors.primary,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'مخزن: ${p['store_name'] ?? p['category'] ?? 'عام'} • ${p['unit_formula'] ?? p['unit_name'] ?? ''}',
-                    style: const TextStyle(
-                      fontFamily: 'Cairo',
-                      fontSize: 12,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  displayAmount,
-                  style: const TextStyle(
-                    fontFamily: 'Cairo',
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.primary,
-                  ),
-                ),
-                Text(
-                  displayLabel,
-                  style: const TextStyle(
-                    fontFamily: 'Cairo',
-                    fontSize: 10.5,
-                    color: AppColors.textMuted,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: visible ? AppColors.border : AppColors.error.withValues(alpha: 0.3))),
+        child: LayoutBuilder(builder: (context, constraints) {
+          final details = Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            ProductAvatar(product: ProductModel.fromJson(p), size: 44),
+            const SizedBox(width: 10),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(p['name']?.toString() ?? 'صنف', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 15)),
+              Text([p['store_name'] ?? p['category'] ?? 'عام', p['unit_formula'] ?? p['unit_name'] ?? '']
+                .where((v) => v.toString().isNotEmpty).join(' • '),
+                style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, color: AppColors.textSecondary)),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                if (!visible) const AppStatusBadge(label: 'مؤرشف/مخفي', color: AppColors.error),
+                if (p['is_production'] == true) const AppStatusBadge(label: 'إنتاج', color: AppColors.accentPurple),
+                if (p['is_jpr'] == true) const AppStatusBadge(label: 'JPR', color: AppColors.primary),
+              ]),
+            ])),
+          ]);
+          final priceView = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(amount + ' ج.م', style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, color: AppColors.primary)),
+            Text(label, style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, color: AppColors.textMuted)),
+          ]);
+          return constraints.maxWidth < 340
+            ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [details, const Divider(height: 18), priceView])
+            : Row(children: [Expanded(child: details), const SizedBox(width: 12), priceView]);
+        }),
       ),
     );
   }
@@ -1268,127 +1197,36 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
                 ),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'وحدة القياس *',
-                      ),
-                      value: widget.units.any((u) => u['id'] == _selectedUnitId)
-                          ? _selectedUnitId
-                          : null,
-                      items: widget.units
-                          .map(
-                            (u) => DropdownMenuItem<int>(
-                              value: u['id'] as int,
-                              child: Text(
-                                u['formula']?.toString() ??
-                                    u['name']?.toString() ??
-                                    '',
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontFamily: 'Cairo'),
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (v) => setState(() => _selectedUnitId = v),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'المخزن الرئيسي *',
-                      ),
-                      value:
-                          widget.stores.any((s) => s['id'] == _selectedStoreId)
-                              ? _selectedStoreId
-                              : null,
-                      items: widget.stores
-                          .map(
-                            (s) => DropdownMenuItem<int>(
-                              value: s['id'] as int,
-                              child: Text(
-                                s['name']?.toString() ?? '',
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontFamily: 'Cairo'),
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (v) => setState(() => _selectedStoreId = v),
-                    ),
-                  ),
-                ],
+              _fieldPair(
+                DropdownButtonFormField<int>(
+                  isExpanded: true, decoration: const InputDecoration(labelText: 'وحدة القياس *'),
+                  value: widget.units.any((u) => u['id'] == _selectedUnitId) ? _selectedUnitId : null,
+                  items: widget.units.map((u) => DropdownMenuItem<int>(value: u['id'] as int,
+                    child: Text((u['formula'] ?? u['name'] ?? '').toString(), overflow: TextOverflow.ellipsis))).toList(),
+                  onChanged: (v) => setState(() => _selectedUnitId = v),
+                ),
+                DropdownButtonFormField<int>(
+                  isExpanded: true, decoration: const InputDecoration(labelText: 'المخزن الرئيسي *'),
+                  value: widget.stores.any((v) => v['id'] == _selectedStoreId) ? _selectedStoreId : null,
+                  items: widget.stores.map((v) => DropdownMenuItem<int>(value: v['id'] as int,
+                    child: Text(v['name'].toString(), overflow: TextOverflow.ellipsis))).toList(),
+                  onChanged: (v) => setState(() => _selectedStoreId = v),
+                ),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: AppNumericField(
-                      controller: _sellingPriceCtrl,
-                      label: 'سعر البيع للجمهور',
-                      unit: 'ج.م',
-                      allowDecimal: true,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: AppNumericField(
-                      controller: _wholesaleCtrl,
-                      label: 'سعر الجملة',
-                      unit: 'ج.م',
-                      allowDecimal: true,
-                    ),
-                  ),
-                ],
+              _fieldPair(
+                AppNumericField(controller: _sellingPriceCtrl, label: 'سعر البيع للجمهور', unit: 'ج.م', allowDecimal: true),
+                AppNumericField(controller: _wholesaleCtrl, label: 'سعر الجملة', unit: 'ج.م', allowDecimal: true),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: AppNumericField(
-                      controller: _priceCtrl,
-                      label: 'سعر الشراء / المباشر',
-                      unit: 'ج.م',
-                      allowDecimal: true,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: AppNumericField(
-                      controller: _patchCtrl,
-                      label: 'حجم التشغيلة (Patch) *',
-                      allowDecimal: true,
-                    ),
-                  ),
-                ],
+              _fieldPair(
+                AppNumericField(controller: _priceCtrl, label: 'سعر الشراء / المباشر', unit: 'ج.م', allowDecimal: true),
+                AppNumericField(controller: _patchCtrl, label: 'حجم التشغيلة (Patch) *', allowDecimal: true),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: AppNumericField(
-                      controller: _quantityCtrl,
-                      label: 'معامل التحويل *',
-                      allowDecimal: true,
-                    ),
-                  ),
-                  if (_canEditCost) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: AppNumericField(
-                        controller: _costCtrl,
-                        label: 'التكلفة (الإدارة)',
-                        unit: 'ج.م',
-                        allowDecimal: true,
-                      ),
-                    ),
-                  ],
-                ],
+              _fieldPair(
+                AppNumericField(controller: _quantityCtrl, label: 'معامل التحويل *', allowDecimal: true),
+                _canEditCost ? AppNumericField(controller: _costCtrl, label: 'التكلفة (الإدارة)', unit: 'ج.م', allowDecimal: true) : null,
               ),
               if (widget.menuSections.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -1542,6 +1380,16 @@ class _ProductFormSheetState extends State<_ProductFormSheet> {
         ),
       ),
     );
+  }
+
+  Widget _fieldPair(Widget first, [Widget? second]) {
+    if (second == null) return first;
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth < 560) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [first, const SizedBox(height: 10), second]);
+      }
+      return Row(children: [Expanded(child: first), const SizedBox(width: 10), Expanded(child: second)]);
+    });
   }
 
   Widget _flagChip(String label, bool selected, ValueChanged<bool> onChanged) {
